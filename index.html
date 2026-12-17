@@ -756,7 +756,10 @@ $('btnScanCsv').onclick = () => {
 
 // ---------- terminal ----------
 $('btnSend').onclick = async () => {
-  const c = $('cmd').value.trim().toUpperCase(); if (!c) return;
+  const c = $('cmd').value.trim().toUpperCase().replace(/\s/g, ''); if (!c) return;
+  // Read-only safety: only reads, sessions, tester present, OBD mode 01-09 reads (not 04 = clear) and AT setup commands
+  const ok = /^AT(?!PP)/.test(c) || /^(22|19|1A|3E)[0-9A-F]*$/.test(c) || /^10(01|03|C0)$/.test(c) || /^0[1235679][0-9A-F]*$/.test(c);
+  if (!ok) { termLog('> ' + c + '\nBLOCKED: this app is read-only. Writing, clearing, resets and routines are not allowed.', true); return; }
   if (/^ATSH/.test(c)) curHeader = 'MANUAL';
   const r = await send(c, 4000);
   if (!$('termAll').checked) termLog('> ' + c + '\n' + r, true);
