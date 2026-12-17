@@ -64,6 +64,7 @@
     <div class="row">
       <button id="btnCsv" disabled>Download CSV</button>
       <button id="btnAudio" disabled>Download audio</button>
+      <button id="btnRecover" style="display:none">Recover previous log</button>
       <span class="small" id="logInfo">0 rows</span>
     </div>
   </div>
@@ -584,7 +585,7 @@ async function startLogging() {
     Object.assign(last, row);
     for (const c of logCols) { const el = $('v_' + c.key); if (el) el.firstChild.textContent = (row[c.key] === '' ? '–' : row[c.key]) + ' '; }
     $('logInfo').textContent = rows.length + ' rows, ' + row.t + ' s' + (row.marker ? ' — marker saved' : '');
-    if (rows.length % 30 === 0) backup();
+    if (rows.length % 10 === 0) backup();
     const wait = (+$('interval').value || 1000) - (Date.now() - cycleStart);
     if (wait > 0) await sleep(wait);
   }
@@ -599,9 +600,23 @@ function stopLogging() {
   wakeLock?.release?.(); wakeLock = null;
   backup();
 }
-$('btnLog').onclick = () => logging ? stopLogging() : startLogging();
+$('btnLog').onclick = () => { $('btnRecover').style.display = 'none'; logging ? stopLogging() : startLogging(); };
 
-function backup() { try { localStorage.setItem('ds7lastlog', JSON.stringify({ cols: logCols, rows })); } catch (e) {} }
+function backup() { try { localStorage.setItem('ds7lastlog', JSON.stringify({ cols: logCols, rows, ecuIdent, prof: profile(), saved: Date.now() })); } catch (e) {} }
+function checkRecover() {
+  try {
+    const b = JSON.parse(localStorage.getItem('ds7lastlog') || 'null');
+    if (!b || !b.rows || !b.rows.length) return;
+    const btn = $('btnRecover'); btn.style.display = '';
+    btn.textContent = 'Recover previous log (' + b.rows.length + ' rows, ' + new Date(b.saved || Date.now()).toLocaleString() + ')';
+    btn.onclick = () => {
+      if (logging) return;
+      rows = b.rows; logCols = b.cols; if (b.ecuIdent && !ecuIdent) ecuIdent = b.ecuIdent;
+      $('btnCsv').disabled = false; btn.style.display = 'none';
+      $('logInfo').textContent = rows.length + ' rows recovered — tap Download CSV';
+    };
+  } catch (e) {}
+}
 
 function stamp() { const d = new Date(); return d.getFullYear() + '-' + hex2b(d.getMonth() + 1) + '-' + hex2b(d.getDate()) + '_' + hex2b(d.getHours()) + hex2b(d.getMinutes()); }
 function hex2b(n) { return String(n).padStart(2, '0'); }
@@ -703,7 +718,7 @@ $('cmd').addEventListener('keydown', e => { if (e.key === 'Enter') $('btnSend').
 $('btnTermClear').onclick = () => $("termOut").textContent = '';
 
 // ---------- start ----------
-renderPids(); renderPsa(); renderDids(); renderFound(); renderVals();
+renderPids(); renderPsa(); renderDids(); renderFound(); renderVals(); checkRecover();
 if (!navigator.bluetooth) setStatus('No Web Bluetooth here — use Chrome on Android/Windows');
 </script>
 </body>
