@@ -519,7 +519,7 @@ function micSample() {
   return out;
 }
 $('btnMic').onclick = async () => {
-  if (logging) { alert('Change the mic before starting the log.'); return; }
+  if (logging) { alert('The mic can only be switched on or off while the log is stopped. Stop the log, turn the mic on, then press Start log again.'); return; }
   try { mic.on ? stopMic() : await startMic(); } catch (e) { alert('Microphone: ' + e.message); }
 };
 
