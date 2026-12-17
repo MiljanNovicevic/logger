@@ -1,0 +1,710 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DS7 Logger</title>
+<style>
+  :root { --bg:#111; --fg:#eee; --mut:#999; --acc:#4da3ff; --ok:#3c3; --bad:#e55; --card:#1c1c1c; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.4 system-ui,sans-serif; background:var(--bg); color:var(--fg); }
+  header { padding:10px 12px; background:#000; position:sticky; top:0; z-index:5; display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  header b { font-size:17px; margin-right:auto; }
+  .st { font-size:13px; color:var(--mut); }
+  nav { display:flex; gap:4px; padding:6px 8px; background:#0a0a0a; position:sticky; top:48px; z-index:4; overflow-x:auto; }
+  nav button { flex:1; }
+  section { display:none; padding:10px 12px 80px; }
+  section.on { display:block; }
+  button { background:#2a2a2a; color:var(--fg); border:1px solid #444; border-radius:8px; padding:9px 12px; font-size:15px; }
+  button.pri { background:var(--acc); color:#000; border-color:var(--acc); font-weight:600; }
+  button.red { background:var(--bad); color:#000; border-color:var(--bad); font-weight:600; }
+  button.sel { border-color:var(--acc); color:var(--acc); }
+  button:disabled { opacity:.4; }
+  input, select { background:#222; color:var(--fg); border:1px solid #444; border-radius:6px; padding:7px; font-size:15px; }
+  .card { background:var(--card); border-radius:10px; padding:10px; margin-bottom:10px; }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:6px 0; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:8px; }
+  .val { background:var(--card); border-radius:10px; padding:8px 10px; }
+  .val .n { font-size:12px; color:var(--mut); }
+  .val .v { font-size:24px; font-variant-numeric:tabular-nums; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  td, th { border-bottom:1px solid #333; padding:4px; text-align:left; font-family:ui-monospace,monospace; word-break:break-all; }
+  .chg { color:#ffb000; }
+  pre#termOut { background:#000; height:45vh; overflow:auto; padding:8px; font-size:12px; white-space:pre-wrap; }
+  label { user-select:none; }
+  .small { font-size:12px; color:var(--mut); }
+  h3 { margin:6px 0; font-size:15px; }
+</style>
+</head>
+<body>
+<header>
+  <b>DS7 Logger</b>
+  <span class="st" id="status">Not connected</span>
+  <button class="pri" id="btnConnect">Connect</button>
+</header>
+<nav>
+  <button data-tab="live" class="sel">Live / Log</button>
+  <button data-tab="setup">What to log</button>
+  <button data-tab="scan">PSA scanner</button>
+  <button data-tab="term">Terminal</button>
+</nav>
+
+<!-- LIVE / LOG -->
+<section id="live" class="on">
+  <div class="card">
+    <div class="row">
+      <button class="pri" id="btnLog" disabled>Start logging</button>
+      <button id="btnMic">Mic: off</button>
+      <label><input type="checkbox" id="recAudio" checked> also save audio file</label>
+    </div>
+    <div class="row">
+      <input id="markText" placeholder="Marker text" value="tick stopped" style="flex:1;min-width:120px">
+      <button id="btnMark">Add marker</button>
+    </div>
+    <div class="row">
+      <button id="btnCsv" disabled>Download CSV</button>
+      <button id="btnAudio" disabled>Download audio</button>
+      <span class="small" id="logInfo">0 rows</span>
+    </div>
+  </div>
+  <div class="grid" id="vals"></div>
+</section>
+
+<!-- SETUP -->
+<section id="setup">
+  <div class="card">
+    <h3>Standard OBD values (engine ECU 7E0)</h3>
+    <div id="pidList"></div>
+  </div>
+  <div class="card">
+    <h3>PSA engine values (codes from DiagBox)</h3>
+    <div class="row">
+      <label>Engine computer
+        <select id="profile">
+          <option value="DCM71">Delphi DCM7.1 (Euro 6.2, 2018+)</option>
+          <option value="EDC17C60">Bosch EDC17C60</option>
+        </select>
+      </label>
+    </div>
+    <div class="small" id="ecuIdent">Engine computer ID: read on connect</div>
+    <div id="psaList"></div>
+  </div>
+  <div class="card">
+    <h3>Extra custom PSA codes (UDS service 22, ECU 6A8 → 688)</h3>
+    <div class="row">
+      <label>Diagnostic session
+        <select id="session">
+          <option value="" selected>none (default session)</option>
+          <option value="1001">1001 (default, as DiagBox)</option>
+          <option value="10C0">10C0 (PSA)</option>
+          <option value="1003">1003 (extended)</option>
+        </select>
+      </label>
+    </div>
+    <table>
+      <thead><tr><th>DID</th><th>Name</th><th>Byte</th><th>Len</th><th>Signed</th><th>Scale</th><th>Offset</th><th></th></tr></thead>
+      <tbody id="didRows"></tbody>
+    </table>
+    <div class="row"><button id="btnAddDid">Add DID</button></div>
+    <p class="small">Value = (raw integer from "Byte" position, "Len" bytes long) × Scale + Offset. Byte 0 is the first data byte after the 62 XX XX echo. The raw reply hex is always saved in the CSV too, so nothing is lost if the formula is wrong.</p>
+  </div>
+  <div class="card">
+    <h3>Timing</h3>
+    <div class="row"><label>Target sample interval (ms) <input id="interval" type="number" value="1000" style="width:90px"></label></div>
+    <p class="small">The adapter answers about 10–20 requests per second, so with many values each cycle takes longer than the interval. That's fine: the CSV stores the real time of each row.</p>
+  </div>
+</section>
+
+<!-- SCANNER -->
+<section id="scan">
+  <div class="card">
+    <h3>Find which PSA codes the engine ECU answers</h3>
+    <div class="row">
+      <label>From <input id="scanFrom" value="D400" size="5"></label>
+      <label>To <input id="scanTo" value="D4FF" size="5"></label>
+      <button class="pri" id="btnScan" disabled>Scan</button>
+      <button id="btnStopScan" disabled>Stop</button>
+    </div>
+    <div class="row">
+      <button id="btnReread" disabled>Re-read found (show changes)</button>
+      <button id="btnScanCsv">Download found list</button>
+      <button id="btnClearFound">Clear</button>
+    </div>
+    <div class="small" id="scanInfo">Suggested ranges, one at a time: D400–D4FF, D000–D0FF, 2000–20FF, 1000–10FF, F100–F1FF, 0100–01FF. Each 256-code range takes 30–60 s.</div>
+  </div>
+  <table>
+    <thead><tr><th>DID</th><th>Reply bytes (hex)</th><th>Before</th><th></th></tr></thead>
+    <tbody id="foundRows"></tbody>
+  </table>
+</section>
+
+<!-- TERMINAL -->
+<section id="term">
+  <div class="row">
+    <input id="cmd" placeholder="e.g. ATRV, 0105, ATSH6A8, 22D40C" style="flex:1">
+    <button class="pri" id="btnSend" disabled>Send</button>
+  </div>
+  <pre id="termOut"></pre>
+  <div class="row"><button id="btnTermClear">Clear</button><label><input type="checkbox" id="termAll"> show all traffic</label></div>
+</section>
+
+<script>
+'use strict';
+// ---------- helpers ----------
+const $ = id => document.getElementById(id);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const hex2 = n => n.toString(16).toUpperCase().padStart(2, '0');
+const hex4 = n => n.toString(16).toUpperCase().padStart(4, '0');
+function termLog(s, force) {
+  if (!force && !$('termAll').checked) return;
+  const t = $("termOut"); t.textContent += s + '\n';
+  if (t.textContent.length > 60000) t.textContent = t.textContent.slice(-40000);
+  t.scrollTop = t.scrollHeight;
+}
+function setStatus(s) { $('status').textContent = s; }
+
+// ---------- tabs ----------
+document.querySelectorAll('nav button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('nav button').forEach(x => x.classList.toggle('sel', x === b));
+  document.querySelectorAll('section').forEach(s => s.classList.toggle('on', s.id === b.dataset.tab));
+});
+
+// ---------- BLE / ELM327 ----------
+// Vgate iCar Pro (BLE) and most ELM327 BLE clones use one of these services.
+const SERVICES = [
+  'e7810a71-73ae-499d-8c15-faa9aef0c3f2',
+  '0000fff0-0000-1000-8000-00805f9b34fb',
+  '0000ffe0-0000-1000-8000-00805f9b34fb',
+  '000018f0-0000-1000-8000-00805f9b34fb',
+];
+let device = null, txC = null, rxC = null, rxBuf = '', waiter = null, connected = false;
+let queue = Promise.resolve();
+const enc = new TextEncoder(), dec = new TextDecoder();
+
+async function connect() {
+  if (!navigator.bluetooth) {
+    alert('Web Bluetooth is not available here. Open this page in Chrome on Android or Windows (not iPhone, not inside another app).');
+    return;
+  }
+  try {
+    setStatus('Choose the adapter…');
+    device = await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: SERVICES });
+    device.addEventListener('gattserverdisconnected', onDisconnect);
+    setStatus('Connecting…');
+    const server = await device.gatt.connect();
+    txC = rxC = null;
+    for (const u of SERVICES) {
+      let s; try { s = await server.getPrimaryService(u); } catch (e) { continue; }
+      let tx = null, rx = null;
+      for (const c of await s.getCharacteristics()) {
+        if (!rx && (c.properties.notify || c.properties.indicate)) rx = c;
+        if (!tx && (c.properties.write || c.properties.writeWithoutResponse)) tx = c;
+      }
+      if (tx && rx) { txC = tx; rxC = rx; termLog('Using service ' + u, true); break; }
+    }
+    if (!txC) throw new Error('No ELM327 serial service found on this device. Pick the adapter, not the car or another device.');
+    await rxC.startNotifications();
+    rxC.addEventListener('characteristicvaluechanged', e => {
+      rxBuf += dec.decode(e.target.value);
+      if (rxBuf.includes('>') && waiter) { const r = rxBuf; rxBuf = ''; waiter(r); }
+    });
+    connected = true;
+    setStatus('Initialising adapter…');
+    await initElm();
+    setStatus('Connected: ' + (device.name || 'adapter'));
+    $('btnConnect').textContent = 'Disconnect';
+    ['btnLog', 'btnScan', 'btnSend', 'btnReread'].forEach(id => $(id).disabled = false);
+  } catch (e) {
+    setStatus('Not connected');
+    termLog('ERROR ' + e.message, true);
+    if (e.name !== 'NotFoundError') alert(e.message);
+  }
+}
+function onDisconnect() {
+  connected = false; setStatus('Disconnected');
+  $('btnConnect').textContent = 'Connect';
+  ['btnScan', 'btnSend', 'btnReread'].forEach(id => $(id).disabled = true);
+  if (logging) termLog('Connection lost while logging — reconnect and start again; existing rows are kept.', true);
+  stopLogging();
+}
+$('btnConnect').onclick = () => {
+  if (connected && device) { device.gatt.disconnect(); } else connect();
+};
+
+function rawSend(cmd, timeout) {
+  return new Promise(async resolve => {
+    rxBuf = '';
+    const to = setTimeout(() => { waiter = null; resolve('TIMEOUT'); }, timeout);
+    waiter = r => { clearTimeout(to); waiter = null; resolve(r); };
+    const data = enc.encode(cmd + '\r');
+    try {
+      for (let i = 0; i < data.length; i += 20) {
+        const chunk = data.slice(i, i + 20);
+        if (txC.properties.writeWithoutResponse) await txC.writeValueWithoutResponse(chunk);
+        else await txC.writeValue(chunk);
+      }
+    } catch (e) { clearTimeout(to); waiter = null; resolve('WRITE ERROR ' + e.message); }
+  });
+}
+// Serialised send: returns cleaned response text (lines joined by \n)
+function send(cmd, timeout = 2500) {
+  const p = queue.then(async () => {
+    if (!connected) return 'NOT CONNECTED';
+    const r = await rawSend(cmd, timeout);
+    const clean = r.replace(/>/g, '').split(/[\r\n]+/).map(s => s.trim())
+      .filter(s => s && s !== cmd && !/^SEARCHING/.test(s)).join('\n');
+    termLog('> ' + cmd + '\n' + clean);
+    return clean;
+  });
+  queue = p.catch(() => {});
+  return p;
+}
+
+async function initElm() {
+  await send('ATZ', 4000); await sleep(500);
+  for (const c of ['ATE0', 'ATL0', 'ATS0', 'ATH0', 'ATSP6', 'ATAT1', 'ATCAF1']) await send(c);
+  curHeader = '';
+  const r = await setHeader('OBD') && await send('0100', 5000);
+  termLog('ELM init done. 0100 → ' + r, true);
+  await setHeader('PSA');
+  const id = await send('22F0FE', 3000);
+  const b = toBytes(id);
+  ecuIdent = b ? b.map(hex2).join('') : id.replace(/\n/g, ' ');
+  $('ecuIdent').textContent = 'Engine computer ID (22F0FE): ' + ecuIdent;
+  termLog('Engine computer ID 22F0FE → ' + ecuIdent, true);
+}
+let ecuIdent = '';
+
+// header switching between standard OBD (7E0/7E8) and PSA engine ECU (6A8/688)
+let curHeader = '', sessionOpenedAt = 0;
+async function setHeader(which) {
+  if (curHeader === which) return true;
+  if (which === 'OBD') {
+    await send('ATSH7E0'); await send('ATCRA7E8'); await send('ATFCSM0');
+  } else {
+    await send('ATSH6A8'); await send('ATCRA688');
+    await send('ATFCSH6A8'); await send('ATFCSD300000'); await send('ATFCSM1');
+  }
+  curHeader = which; return true;
+}
+async function ensureSession() {
+  const s = $('session').value;
+  if (!s) return;
+  const now = Date.now();
+  if (now - sessionOpenedAt > 60000) {             // (re)open session every minute
+    const r = await send(s);
+    termLog('Session ' + s + ' → ' + r, true);
+    sessionOpenedAt = now;
+  } else if (now - lastTesterPresent > 2000) {
+    await send('3E00', 1000);
+    lastTesterPresent = now;
+  }
+}
+let lastTesterPresent = 0;
+
+// Turn an ELM reply into a byte array (handles ISO-TP multi-frame "0:..","1:..")
+function toBytes(resp) {
+  if (!resp) return null;
+  const lines = resp.split('\n').map(s => s.replace(/\s/g, '').toUpperCase());
+  if (lines.some(l => /^(NODATA|TIMEOUT|\?|CANERROR|ERROR|UNABLE|STOPPED|BUSINIT|NOTCONN|WRITE)/.test(l))) return null;
+  let hex = '';
+  const multi = lines.filter(l => /^[0-9A-F]:/.test(l));
+  if (multi.length) {
+    const lenLine = lines.find(l => /^[0-9A-F]{3}$/.test(l));
+    hex = multi.map(l => l.slice(2)).join('');
+    if (lenLine) hex = hex.slice(0, parseInt(lenLine, 16) * 2);
+  } else {
+    hex = lines.find(l => /^[0-9A-F]+$/.test(l) && l.length >= 2) || '';
+  }
+  if (!hex) return null;
+  const out = [];
+  for (let i = 0; i + 1 < hex.length; i += 2) out.push(parseInt(hex.substr(i, 2), 16));
+  return out;
+}
+
+// ---------- standard PIDs ----------
+const PIDS = [
+  { id: 'ATRV', name: 'Battery voltage (adapter)', unit: 'V', on: true },
+  { id: '05', name: 'Coolant temp (OBD)', unit: '°C', on: true, f: b => b[0] - 40 },
+  { id: '0C', name: 'RPM (OBD)', unit: 'rpm', on: false, f: b => (b[0] * 256 + b[1]) / 4 },
+  { id: '0D', name: 'Speed', unit: 'km/h', on: true, f: b => b[0] },
+  { id: '23', name: 'Rail pressure (OBD)', unit: 'bar', on: false, f: b => (b[0] * 256 + b[1]) * 0.1 },
+  { id: '04', name: 'Engine load', unit: '%', on: false, f: b => +(b[0] * 100 / 255).toFixed(1) },
+  { id: '0F', name: 'Intake air temp', unit: '°C', on: false, f: b => b[0] - 40 },
+  { id: '46', name: 'Ambient temp', unit: '°C', on: false, f: b => b[0] - 40 },
+  { id: '5C', name: 'Oil temp (if supported)', unit: '°C', on: false, f: b => b[0] - 40 },
+  { id: '0B', name: 'Intake manifold pressure', unit: 'kPa', on: false, f: b => b[0] },
+  { id: '10', name: 'MAF', unit: 'g/s', on: false, f: b => (b[0] * 256 + b[1]) / 100 },
+  { id: '33', name: 'Baro pressure', unit: 'kPa', on: false, f: b => b[0] },
+  { id: '42', name: 'ECU voltage', unit: 'V', on: false, f: b => (b[0] * 256 + b[1]) / 1000 },
+];
+// ---------- PSA engine values, extracted from DiagBox (DSD database, RDBI service) ----------
+// Per engine computer: [did, byte position in reply (1-based, 62=1), length, signed, factor, offset]
+// Values are read big-endian. The raw reply is always saved too.
+const PSA = [
+  { k: 'oilp',  name: 'Oil pressure', unit: 'bar', on: true,  DCM71: ['D429', 4, 2, 0, 1 / 128, 0], EDC17C60: ['D429', 4, 2, 1, 0.001, 0], note: 'DCM7.1: some variants use 0.01 instead of 1/128' },
+  { k: 'oilpt', name: 'Oil pressure target', unit: 'bar', on: true, DCM71: ['D464', 4, 2, 0, 0.001, 0], EDC17C60: ['D464', 4, 2, 0, 0.001, 0] },
+  { k: 'oilv',  name: 'Oil pump control valve', unit: '%', on: true, DCM71: ['D43B', 4, 2, 0, 0.1, 0], EDC17C60: ['D43B', 4, 2, 0, 0.1, 0] },
+  { k: 'oilt',  name: 'Oil temperature', unit: '°C', on: true, DCM71: ['D47D', 4, 2, 0, 0.0625, -50], EDC17C60: ['D47D', 4, 2, 0, 0.0625, -50] },
+  { k: 'clt',   name: 'Coolant temperature', unit: '°C', on: true, DCM71: ['D415', 4, 2, 0, 1, 0], EDC17C60: ['D415', 4, 2, 1, 0.1, -273.14] },
+  { k: 'rpm',   name: 'Engine speed', unit: 'rpm', on: true, DCM71: ['D400', 4, 2, 0, 1, 0], EDC17C60: ['D400', 4, 2, 0, 1, 0] },
+  { k: 'vac',   name: 'Vacuum circuit (brake/vacuum pump)', unit: 'mbar', on: true, DCM71: ['D73B', 4, 2, 0, 1, 0], EDC17C60: ['D73B', 4, 2, 1, 1, 0] },
+  { k: 'sync',  name: 'Cam/crank synchronised (1 = yes)', unit: '', on: true, DCM71: ['D418', 4, 1, 0, 1, 0], EDC17C60: ['D418', 4, 1, 0, 1, 0] },
+  { k: 'rail',  name: 'Rail pressure', unit: 'bar', on: true, DCM71: ['D446', 4, 2, 0, 0.1, 0], EDC17C60: ['D446', 4, 2, 1, 0.1, 0] },
+  { k: 'railt', name: 'Rail pressure target', unit: 'bar', on: true, DCM71: ['D445', 4, 2, 0, 1, 0], EDC17C60: ['D445', 4, 2, 0, 1, 0] },
+  { k: 'inj1',  name: 'Injector correction cyl 1', unit: '', on: true, DCM71: ['D546', 4, 2, 0, 1 / 32768, 0], EDC17C60: ['D546', 4, 2, 0, 1 / 32768, 0] },
+  { k: 'inj2',  name: 'Injector correction cyl 2', unit: '', on: true, DCM71: ['D547', 4, 2, 0, 1 / 32768, 0], EDC17C60: ['D547', 4, 2, 0, 1 / 32768, 0] },
+  { k: 'inj3',  name: 'Injector correction cyl 3', unit: '', on: true, DCM71: ['D548', 4, 2, 0, 1 / 32768, 0], EDC17C60: ['D548', 4, 2, 0, 1 / 32768, 0] },
+  { k: 'inj4',  name: 'Injector correction cyl 4', unit: '', on: true, DCM71: ['D549', 4, 2, 0, 1 / 32768, 0], EDC17C60: ['D549', 4, 2, 0, 1 / 32768, 0] },
+  { k: 'dn1',   name: 'Cylinder 1 speed deviation', unit: 'rpm', on: true, DCM71: ['DC02', 4, 2, 0, 0.0625, -500] },
+  { k: 'dn2',   name: 'Cylinder 2 speed deviation', unit: 'rpm', on: true, DCM71: ['DC02', 6, 2, 0, 0.0625, -500] },
+  { k: 'dn3',   name: 'Cylinder 3 speed deviation', unit: 'rpm', on: true, DCM71: ['DC02', 8, 2, 0, 0.0625, -500] },
+  { k: 'dn4',   name: 'Cylinder 4 speed deviation', unit: 'rpm', on: true, DCM71: ['DC02', 10, 2, 0, 0.0625, -500] },
+  { k: 'lpf',   name: 'Low-pressure fuel', unit: 'bar', on: false, DCM71: ['D41F', 4, 2, 0, 1 / 128, 0], EDC17C60: ['D41F', 4, 2, 1, 0.001, 0] },
+  { k: 'fuelt', name: 'Fuel temperature', unit: '°C', on: false, DCM71: ['D42A', 4, 2, 0, 0.0625, -50], EDC17C60: ['D42A', 4, 2, 1, 0.1, -273.14] },
+  { k: 'boost', name: 'Boost pressure', unit: 'bar', on: false, DCM71: ['D4D9', 4, 2, 0, 0.001, 0], EDC17C60: ['D47E', 4, 2, 1, 0.001, 0] },
+  { k: 'maf',   name: 'Air mass measured', unit: 'mg/stroke', on: false, DCM71: ['D488', 4, 2, 0, 0.1, 0], EDC17C60: ['D488', 4, 2, 0, 1, 0] },
+  { k: 'qinj',  name: 'Injected quantity', unit: 'mg/stroke', on: false, DCM71: ['D563', 4, 2, 0, 0.1, 0], EDC17C60: ['D563', 4, 2, 1, 0.1, 0] },
+  { k: 'soot',  name: 'DPF soot mass', unit: 'g', on: false, DCM71: ['D526', 8, 2, 0, 1 / 128, 0], EDC17C60: ['D526', 4, 2, 0, 1 / 128, 0] },
+  { k: 'dpfdp', name: 'DPF differential pressure', unit: '', on: false, DCM71: ['D520', 4, 2, 0, 0.001, 0], EDC17C60: ['D520', 4, 2, 1, 1, 0] },
+  { k: 'regen', name: 'DPF regeneration state', unit: '', on: false, DCM71: ['D521', 4, 1, 0, 1, 0], EDC17C60: ['D521', 4, 1, 0, 1, 0] },
+  { k: 'dil',   name: 'Oil dilution', unit: '%', on: false, DCM71: ['D51F', 4, 2, 0, 0.0625, 0], EDC17C60: ['D51F', 4, 2, 0, 0.0625, 0] },
+  { k: 'soc',   name: 'Battery state of charge', unit: '%', on: false, DCM71: ['D467', 4, 2, 0, 0.0625, 0], EDC17C60: ['D467', 4, 2, 0, 0.0625, 0] },
+  { k: 'water', name: 'Water in diesel (1 = yes)', unit: '', on: false, DCM71: ['D52C', 4, 1, 0, 1, 0], EDC17C60: ['D52C', 4, 1, 0, 1, 0] },
+  { k: 'ecut',  name: 'Engine computer temperature', unit: '°C', on: false, DCM71: ['D435', 4, 2, 1, 1, 0], EDC17C60: ['D435', 4, 2, 1, 1, 0] },
+];
+const profile = () => $('profile').value;
+const psaActive = () => PSA.filter(p => p.on && p[profile()]);
+function decodePsa(def, bytes) {
+  const [did, pos, len, signed, f, o] = def;
+  if (!bytes || bytes[0] !== 0x62 || bytes[1] !== parseInt(did.slice(0, 2), 16) || bytes[2] !== parseInt(did.slice(2), 16)) return '';
+  const i = pos - 1;
+  if (bytes.length < i + len) return '';
+  let v = 0; for (let j = 0; j < len; j++) v = v * 256 + bytes[i + j];
+  if (signed && v >= 2 ** (8 * len - 1)) v -= 2 ** (8 * len);
+  return Math.round((v * f + o) * 1000) / 1000;
+}
+function renderPsa() {
+  $('psaList').innerHTML = '';
+  PSA.forEach(p => {
+    const d = p[profile()];
+    const l = document.createElement('label'); l.className = 'row';
+    l.innerHTML = `<input type="checkbox" ${p.on ? 'checked' : ''} ${d ? '' : 'disabled'}> ${p.name} <span class="small">${d ? d[0] : 'not on this computer'}${p.note ? ' — ' + p.note : ''}</span>`;
+    l.querySelector('input').onchange = e => { p.on = e.target.checked; saveCfg(); renderVals(); };
+    $('psaList').appendChild(l);
+  });
+}
+
+function loadCfg() {
+  try {
+    const c = JSON.parse(localStorage.getItem('ds7cfg2') || '{}');
+    if (c.pids) PIDS.forEach(p => { if (p.id in c.pids) p.on = c.pids[p.id]; });
+    if (c.psa) PSA.forEach(p => { if (p.k in c.psa) p.on = c.psa[p.k]; });
+    if (c.profile) $('profile').value = c.profile;
+    if (c.session !== undefined) $('session').value = c.session;
+    if (c.interval) $('interval').value = c.interval;
+    return c.dids || [];
+  } catch (e) { return []; }
+}
+let DIDS = loadCfg();
+let FOUND = JSON.parse(localStorage.getItem('ds7found') || '{}');
+function saveCfg() {
+  localStorage.setItem('ds7cfg2', JSON.stringify({
+    pids: Object.fromEntries(PIDS.map(p => [p.id, p.on])),
+    psa: Object.fromEntries(PSA.map(p => [p.k, p.on])), profile: profile(),
+    session: $('session').value, interval: $('interval').value, dids: DIDS,
+  }));
+}
+$('session').onchange = () => { sessionOpenedAt = 0; saveCfg(); };
+$('profile').onchange = () => { saveCfg(); renderPsa(); renderVals(); };
+$('interval').onchange = saveCfg;
+
+function renderPids() {
+  $('pidList').innerHTML = '';
+  PIDS.forEach(p => {
+    const l = document.createElement('label'); l.className = 'row';
+    l.innerHTML = `<input type="checkbox" ${p.on ? 'checked' : ''}> ${p.name} <span class="small">${p.id === 'ATRV' ? '' : '01' + p.id}</span>`;
+    l.querySelector('input').onchange = e => { p.on = e.target.checked; saveCfg(); renderVals(); };
+    $('pidList').appendChild(l);
+  });
+}
+function renderDids() {
+  const tb = $('didRows'); tb.innerHTML = '';
+  DIDS.forEach((d, i) => {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `<td><input value="${d.did}" size="4" data-k="did"></td>
+      <td><input value="${d.name}" size="10" data-k="name"></td>
+      <td><input value="${d.start}" size="2" type="number" data-k="start"></td>
+      <td><select data-k="len">${[1, 2, 3, 4].map(n => `<option ${n == d.len ? 'selected' : ''}>${n}</option>`).join('')}</select></td>
+      <td><input type="checkbox" data-k="signed" ${d.signed ? 'checked' : ''}></td>
+      <td><input value="${d.scale}" size="5" data-k="scale"></td>
+      <td><input value="${d.offset}" size="4" data-k="offset"></td>
+      <td><button>✕</button></td>`;
+    tr.querySelectorAll('[data-k]').forEach(inp => inp.onchange = () => {
+      const k = inp.dataset.k;
+      d[k] = inp.type === 'checkbox' ? inp.checked : (k === 'did' ? inp.value.toUpperCase().trim() : (['start', 'len'].includes(k) ? +inp.value : inp.value));
+      saveCfg(); renderVals();
+    });
+    tr.querySelector('button').onclick = () => { DIDS.splice(i, 1); saveCfg(); renderDids(); renderVals(); };
+    tb.appendChild(tr);
+  });
+}
+function addDid(did, name) {
+  DIDS.push({ did: did || 'D400', name: name || ('DID ' + (did || 'D400')), start: 0, len: 2, signed: false, scale: '1', offset: '0' });
+  saveCfg(); renderDids(); renderVals();
+}
+$('btnAddDid').onclick = () => addDid();
+
+function decodeDid(d, bytes) {
+  // bytes = full reply: 62 HI LO data...
+  if (!bytes || bytes[0] !== 0x62) return null;
+  const data = bytes.slice(3);
+  const s = +d.start, n = +d.len;
+  if (data.length < s + n) return null;
+  let v = 0; for (let i = 0; i < n; i++) v = v * 256 + data[s + i];
+  if (d.signed && v >= 2 ** (8 * n - 1)) v -= 2 ** (8 * n);
+  const r = v * parseFloat(d.scale || 1) + parseFloat(d.offset || 0);
+  return Math.round(r * 1000) / 1000;
+}
+
+// ---------- live values ----------
+let last = {};
+function columns() {
+  const cols = [];
+  psaActive().forEach(p => cols.push({ key: 'x' + p.k, name: p.name, unit: p.unit, raw: 'r' + p[profile()][0] }));
+  PIDS.filter(p => p.on).forEach(p => cols.push({ key: 'p' + p.id, name: p.name, unit: p.unit }));
+  DIDS.forEach(d => cols.push({ key: 'd' + d.did + '_' + d.start, name: d.name, unit: '', raw: 'r' + d.did }));
+  if (mic.on) { cols.push({ key: 'micRms', name: 'Mic avg', unit: 'dB' }); cols.push({ key: 'micPeak', name: 'Mic peak', unit: 'dB' }); }
+  return cols;
+}
+function renderVals() {
+  $('vals').innerHTML = columns().map(c =>
+    `<div class="val"><div class="n">${c.name}</div><div class="v" id="v_${c.key}">${last[c.key] ?? '–'} <span class="small">${c.unit}</span></div></div>`).join('');
+}
+
+// ---------- microphone ----------
+const mic = { on: false, stream: null, an: null, sumSq: 0, n: 0, peak: 0, rec: null, chunks: [], blob: null, startedAt: 0 };
+async function startMic() {
+  mic.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+  const ctx = new AudioContext();
+  const src = ctx.createMediaStreamSource(mic.stream);
+  mic.an = ctx.createAnalyser(); mic.an.fftSize = 2048;
+  src.connect(mic.an);
+  const buf = new Float32Array(mic.an.fftSize);
+  mic.timer = setInterval(() => {
+    mic.an.getFloatTimeDomainData(buf);
+    for (let i = 0; i < buf.length; i++) { const x = buf[i]; mic.sumSq += x * x; if (Math.abs(x) > mic.peak) mic.peak = Math.abs(x); }
+    mic.n += buf.length;
+  }, 40);
+  mic.ctx = ctx; mic.on = true;
+  $('btnMic').textContent = 'Mic: on';
+  renderVals();
+}
+function stopMic() {
+  if (!mic.on) return;
+  clearInterval(mic.timer); mic.stream.getTracks().forEach(t => t.stop()); mic.ctx.close();
+  mic.on = false; $('btnMic').textContent = 'Mic: off'; renderVals();
+}
+function micSample() {
+  const db = v => v > 0 ? Math.round(20 * Math.log10(v) * 10) / 10 : -120;
+  const rms = mic.n ? Math.sqrt(mic.sumSq / mic.n) : 0;
+  const out = { micRms: db(rms), micPeak: db(mic.peak) };
+  mic.sumSq = 0; mic.n = 0; mic.peak = 0;
+  return out;
+}
+$('btnMic').onclick = async () => {
+  if (logging) { alert('Change the mic before starting the log.'); return; }
+  try { mic.on ? stopMic() : await startMic(); } catch (e) { alert('Microphone: ' + e.message); }
+};
+
+// ---------- logging ----------
+let logging = false, rows = [], logCols = [], pendingMarker = '', t0 = 0, wakeLock = null;
+$('btnMark').onclick = () => { pendingMarker = ($('markText').value || 'mark') + (pendingMarker ? ' | ' + pendingMarker : ''); };
+
+async function readAll() {
+  const row = {};
+  const obd = PIDS.filter(p => p.on);
+  if (obd.length) {
+    await setHeader('OBD');
+    for (const p of obd) {
+      if (p.id === 'ATRV') { const r = await send('ATRV'); const m = r.match(/([\d.]+)\s*V/i); row['p' + p.id] = m ? +m[1] : ''; continue; }
+      const b = toBytes(await send('01' + p.id, 1500));
+      row['p' + p.id] = (b && b[0] === 0x41 && b[1] === parseInt(p.id, 16)) ? Math.round(p.f(b.slice(2)) * 100) / 100 : '';
+    }
+  }
+  const seen = {};
+  const psa = psaActive();
+  if (psa.length) {
+    await setHeader('PSA');
+    await ensureSession();
+    for (const p of psa) {
+      const did = p[profile()][0];
+      if (!(did in seen)) seen[did] = toBytes(await send('22' + did, 1500));
+      row['x' + p.k] = decodePsa(p[profile()], seen[did]);
+      row['r' + did] = seen[did] ? seen[did].map(hex2).join('') : '';
+    }
+  }
+  if (DIDS.length) {
+    await setHeader('PSA');
+    await ensureSession();
+    for (const d of DIDS) {
+      if (!(d.did in seen)) seen[d.did] = toBytes(await send('22' + d.did, 1500));
+      const b = seen[d.did];
+      row['d' + d.did + '_' + d.start] = decodeDid(d, b) ?? '';
+      row['r' + d.did] = b ? b.map(hex2).join('') : '';
+    }
+  }
+  if (mic.on) Object.assign(row, micSample());
+  return row;
+}
+
+async function startLogging() {
+  if (!connected) return;
+  rows = []; logCols = columns(); t0 = Date.now(); pendingMarker = ''; mic.startedAt = 0;
+  logging = true; sessionOpenedAt = 0;
+  $('btnLog').textContent = 'Stop logging'; $('btnLog').className = 'red';
+  $('btnCsv').disabled = true;
+  try { wakeLock = await navigator.wakeLock?.request('screen'); } catch (e) {}
+  if (mic.on && $('recAudio').checked) {
+    mic.chunks = []; mic.blob = null;
+    mic.rec = new MediaRecorder(mic.stream);
+    mic.rec.ondataavailable = e => mic.chunks.push(e.data);
+    mic.rec.onstop = () => { mic.blob = new Blob(mic.chunks, { type: mic.rec.mimeType }); $('btnAudio').disabled = false; };
+    mic.rec.start(1000); mic.startedAt = Date.now();
+  }
+  micSample();
+  while (logging) {
+    const cycleStart = Date.now();
+    let row;
+    try { row = await readAll(); } catch (e) { termLog('read error ' + e.message, true); await sleep(500); continue; }
+    const now = new Date();
+    row.time = now.toISOString(); row.t = ((now - t0) / 1000).toFixed(2);
+    row.marker = pendingMarker; pendingMarker = '';
+    rows.push(row);
+    Object.assign(last, row);
+    for (const c of logCols) { const el = $('v_' + c.key); if (el) el.firstChild.textContent = (row[c.key] === '' ? '–' : row[c.key]) + ' '; }
+    $('logInfo').textContent = rows.length + ' rows, ' + row.t + ' s' + (row.marker ? ' — marker saved' : '');
+    if (rows.length % 30 === 0) backup();
+    const wait = (+$('interval').value || 1000) - (Date.now() - cycleStart);
+    if (wait > 0) await sleep(wait);
+  }
+}
+function stopLogging() {
+  if (!logging) return;
+  logging = false;
+  $('btnLog').textContent = 'Start logging'; $('btnLog').className = 'pri';
+  $('btnLog').disabled = !connected;
+  $('btnCsv').disabled = rows.length === 0;
+  if (mic.rec && mic.rec.state !== 'inactive') mic.rec.stop();
+  wakeLock?.release?.(); wakeLock = null;
+  backup();
+}
+$('btnLog').onclick = () => logging ? stopLogging() : startLogging();
+
+function backup() { try { localStorage.setItem('ds7lastlog', JSON.stringify({ cols: logCols, rows })); } catch (e) {} }
+
+function stamp() { const d = new Date(); return d.getFullYear() + '-' + hex2b(d.getMonth() + 1) + '-' + hex2b(d.getDate()) + '_' + hex2b(d.getHours()) + hex2b(d.getMinutes()); }
+function hex2b(n) { return String(n).padStart(2, '0'); }
+function download(name, blob) {
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
+}
+function csvCell(v) { v = v ?? ''; v = String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }
+$('btnCsv').onclick = () => {
+  const cols = [{ key: 'time', name: 'time' }, { key: 't', name: 't_s' }];
+  logCols.forEach(c => { cols.push({ key: c.key, name: c.name + (c.unit ? ' (' + c.unit + ')' : '') }); });
+  const raws = [...new Set(logCols.filter(c => c.raw).map(c => c.raw))];
+  raws.forEach(r => cols.push({ key: r, name: 'raw ' + r.slice(1) }));
+  cols.push({ key: 'marker', name: 'marker' });
+  let out = '# DS7 Logger; profile ' + profile() + '; ECU ID ' + ecuIdent + '; audio started at t=' + (mic.startedAt ? ((mic.startedAt - t0) / 1000).toFixed(2) + ' s' : 'n/a') + '\n';
+  out += cols.map(c => csvCell(c.name)).join(',') + '\n';
+  rows.forEach(r => out += cols.map(c => csvCell(r[c.key])).join(',') + '\n');
+  download('ds7_log_' + stamp() + '.csv', new Blob([out], { type: 'text/csv' }));
+};
+$('btnAudio').onclick = () => {
+  if (!mic.blob) return;
+  const ext = (mic.blob.type.includes('mp4') ? 'm4a' : 'webm');
+  download('ds7_audio_' + stamp() + '.' + ext, mic.blob);
+};
+
+// ---------- scanner ----------
+let scanning = false;
+function renderFound() {
+  const tb = $('foundRows'); tb.innerHTML = '';
+  Object.keys(FOUND).sort().forEach(did => {
+    const f = FOUND[did];
+    const tr = document.createElement('tr');
+    const changed = f.prev && f.prev !== f.hex;
+    tr.innerHTML = `<td>${did}</td><td class="${changed ? 'chg' : ''}">${f.hex}</td><td>${f.prev || ''}</td><td><button>Log</button></td>`;
+    tr.querySelector('button').onclick = () => { addDid(did); tr.querySelector('button').textContent = 'Added'; };
+    tb.appendChild(tr);
+  });
+  localStorage.setItem('ds7found', JSON.stringify(FOUND));
+}
+async function scan() {
+  const a = parseInt($('scanFrom').value, 16), b = parseInt($('scanTo').value, 16);
+  if (isNaN(a) || isNaN(b) || b < a) { alert('Enter a hex range like D400 to D4FF'); return; }
+  if (logging) { alert('Stop logging first.'); return; }
+  scanning = true; $('btnStopScan').disabled = false; $('btnScan').disabled = true;
+  await setHeader('PSA'); sessionOpenedAt = 0;
+  await send('ATST19'); // ~100 ms reply timeout to speed up scanning
+  let hits = 0;
+  for (let d = a; d <= b && scanning && connected; d++) {
+    await ensureSession();
+    const did = hex4(d);
+    const r = await send('22' + did, 1500);
+    const by = toBytes(r);
+    if (by && by[0] === 0x62 && by[1] === (d >> 8) && by[2] === (d & 255)) {
+      const hex = by.slice(3).map(hex2).join(' ');
+      FOUND[did] = { hex, prev: FOUND[did]?.hex && FOUND[did].hex !== hex ? FOUND[did].hex : (FOUND[did]?.prev || '') };
+      hits++; renderFound();
+    }
+    $('scanInfo').textContent = `Scanning ${did} … ${hits} answered`;
+  }
+  await send('ATST32');
+  $('scanInfo').textContent = `Done ${hex4(a)}–${hex4(b)}: ${hits} codes answered. Total found: ${Object.keys(FOUND).length}`;
+  scanning = false; $('btnStopScan').disabled = true; $('btnScan').disabled = !connected;
+}
+async function reread() {
+  if (logging) { alert('Stop logging first.'); return; }
+  await setHeader('PSA'); sessionOpenedAt = 0;
+  let changed = 0;
+  for (const did of Object.keys(FOUND).sort()) {
+    await ensureSession();
+    const by = toBytes(await send('22' + did, 1500));
+    if (by && by[0] === 0x62) {
+      const hex = by.slice(3).map(hex2).join(' ');
+      if (hex !== FOUND[did].hex) { FOUND[did].prev = FOUND[did].hex; FOUND[did].hex = hex; changed++; }
+      else FOUND[did].prev = '';
+    }
+    $('scanInfo').textContent = `Re-reading ${did} … ${changed} changed`;
+  }
+  renderFound();
+  $('scanInfo').textContent = `Re-read done: ${changed} codes changed (shown in orange, old value on the right).`;
+}
+$('btnScan').onclick = scan;
+$('btnStopScan').onclick = () => scanning = false;
+$('btnReread').onclick = reread;
+$('btnClearFound').onclick = () => { if (confirm('Clear the found list?')) { FOUND = {}; renderFound(); } };
+$('btnScanCsv').onclick = () => {
+  let out = 'did,reply_hex,previous_hex\n';
+  Object.keys(FOUND).sort().forEach(d => out += `${d},${FOUND[d].hex},${FOUND[d].prev || ''}\n`);
+  download('ds7_psa_codes_' + stamp() + '.csv', new Blob([out], { type: 'text/csv' }));
+};
+
+// ---------- terminal ----------
+$('btnSend').onclick = async () => {
+  const c = $('cmd').value.trim().toUpperCase(); if (!c) return;
+  if (/^ATSH/.test(c)) curHeader = 'MANUAL';
+  const r = await send(c, 4000);
+  if (!$('termAll').checked) termLog('> ' + c + '\n' + r, true);
+};
+$('cmd').addEventListener('keydown', e => { if (e.key === 'Enter') $('btnSend').click(); });
+$('btnTermClear').onclick = () => $("termOut").textContent = '';
+
+// ---------- start ----------
+renderPids(); renderPsa(); renderDids(); renderFound(); renderVals();
+if (!navigator.bluetooth) setStatus('No Web Bluetooth here — use Chrome on Android/Windows');
+</script>
+</body>
+</html>
