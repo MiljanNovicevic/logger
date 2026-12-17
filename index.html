@@ -120,10 +120,15 @@
 <section id="scan">
   <div class="card">
     <h3>Find which PSA codes the engine ECU answers</h3>
+    <div class="small">Tick what to scan, then tap Scan selected. Ranges run one after another and each gets a checkmark when finished. Engine idling and warm is best.</div>
+    <table id="scanQueue"></table>
     <div class="row">
-      <label>From <input id="scanFrom" value="D400" size="5"></label>
-      <label>To <input id="scanTo" value="D4FF" size="5"></label>
-      <button class="pri" id="btnScan" disabled>Scan</button>
+      <label><input type="checkbox" id="qCustomOn"> Custom</label>
+      <input id="scanFrom" value="0100" size="5"> – <input id="scanTo" value="01FF" size="5">
+      <span class="small" id="qCustomSt"></span>
+    </div>
+    <div class="row">
+      <button class="pri" id="btnScan" disabled>Scan selected</button>
       <button id="btnStopScan" disabled>Stop</button>
     </div>
     <div class="row">
@@ -131,7 +136,7 @@
       <button id="btnScanCsv">Download found list</button>
       <button id="btnClearFound">Clear</button>
     </div>
-    <div class="small" id="scanInfo">Suggested ranges, one at a time: D400–D4FF, D000–D0FF, 2000–20FF, 1000–10FF, F100–F1FF, 0100–01FF. Each 256-code range takes 30–60 s.</div>
+    <div class="small" id="scanInfo"></div>
   </div>
   <table>
     <thead><tr><th>DID</th><th>Reply bytes (hex)</th><th>Before</th><th></th></tr></thead>
@@ -656,28 +661,70 @@ function renderFound() {
   });
   localStorage.setItem('ds7found', JSON.stringify(FOUND));
 }
-async function scan() {
-  const a = parseInt($('scanFrom').value, 16), b = parseInt($('scanTo').value, 16);
-  if (isNaN(a) || isNaN(b) || b < a) { alert('Enter a hex range like D400 to D4FF'); return; }
-  if (logging) { alert('Stop logging first.'); return; }
-  scanning = true; $('btnStopScan').disabled = false; $('btnScan').disabled = true;
-  await setHeader('PSA'); sessionOpenedAt = 0;
-  await send('ATST19'); // ~100 ms reply timeout to speed up scanning
-  let hits = 0;
-  for (let d = a; d <= b && scanning && connected; d++) {
+// Codes DiagBox lists for the Delphi DCM7.1 (read service), used for the quick "all known codes" scan
+const DIAGBOX_DIDS = '2101 2103 2281 2282 2301 2305 2306 2309 230E 230F 231D 232A 232B 232C 2331 2349 2365 238C 238F 2394 23B6 23B7 D400 D402 D403 D404 D405 D406 D407 D408 D409 D40A D40D D40E D411 D412 D414 D415 D416 D417 D418 D41A D41B D41C D41E D41F D421 D422 D423 D424 D425 D426 D429 D42A D42D D42E D42F D435 D438 D43B D43C D43D D43E D43F D440 D445 D446 D447 D460 D461 D462 D463 D464 D465 D466 D467 D468 D469 D472 D474 D475 D476 D477 D478 D47B D47D D486 D487 D488 D489 D48A D48C D48E D491 D492 D496 D497 D498 D49A D49C D4A0 D4A4 D4A5 D4AA D4AD D4AF D4B0 D4B9 D4BA D4C0 D4C2 D4C3 D4CA D4D2 D4D9 D4E7 D4EA D4EB D4EF D507 D508 D509 D50A D50B D50C D50D D50E D50F D510 D511 D512 D513 D514 D515 D516 D517 D518 D519 D51E D51F D520 D521 D522 D523 D524 D525 D526 D527 D528 D529 D52C D52D D52E D52F D530 D531 D532 D533 D534 D535 D536 D537 D538 D53A D53B D53C D53D D53E D53F D540 D541 D542 D543 D544 D545 D546 D547 D548 D549 D54A D54B D54C D54D D54E D550 D551 D552 D553 D554 D555 D556 D557 D558 D559 D55B D55C D55D D55F D561 D562 D563 D564 D565 D566 D567 D568 D569 D56A D56B D56C D56D D56E D56F D570 D571 D572 D573 D574 D575 D577 D578 D579 D57A D57B D57C D57F D580 D58A D58B D58C D58D D59B D59D D59E D59F D5A0 D5AC D5AD D601 D602 D700 D703 D704 D705 D706 D707 D708 D709 D70A D70B D70C D70D D70E D711 D712 D713 D714 D715 D716 D717 D718 D719 D71A D71B D71E D71F D720 D721 D722 D723 D724 D725 D726 D729 D72B D72C D730 D731 D732 D733 D734 D735 D73B D741 D742 D747 D748 D749 D74B D74C D74F D755 D758 D759 D75B D75D D767 D76F D787 D788 D789 D78A DADC DADD DB76 DC02 E000 E001 E003 E005 E006 E00B E00C E00D E00E E00F E010 E011 E012 E013 E014 E016 E017 E019 E01A E01D E01E E01F E020 E021 E022 E023 E024 E025 E026 E027 E028 E029 E02A E02B E02C E02D E02E E02F E030 E031 E032 E033 E034 E035 E036 E037 E038 E039 E03A E03C E03E E03F E043 E044 E045 E046 E047 E048 E049 E04A E04D E054 E055 E056 E071 E075 E077 E078 E081 E087 E088 E090 E500 E501 E502 F190 F196 FD02 FE00 FE01 FE02'.split(' ');
+const rng = (a, b) => { const o = []; for (let d = parseInt(a, 16); d <= parseInt(b, 16); d++) o.push(hex4(d)); return o; };
+const QUEUE = [
+  { id: 'known', name: 'All codes DiagBox knows for DCM7.1', dids: () => DIAGBOX_DIDS, on: true },
+  { id: 'd4', name: 'D400–D4FF', dids: () => rng('D400', 'D4FF'), on: false },
+  { id: 'd5', name: 'D500–D5FF', dids: () => rng('D500', 'D5FF'), on: false },
+  { id: 'd6', name: 'D600–D6FF', dids: () => rng('D600', 'D6FF'), on: false },
+  { id: 'd7', name: 'D700–D7FF', dids: () => rng('D700', 'D7FF'), on: false },
+  { id: 'dc', name: 'DA00–DCFF', dids: () => rng('DA00', 'DCFF'), on: false },
+  { id: 'e0', name: 'E000–E0FF', dids: () => rng('E000', 'E0FF'), on: false },
+  { id: '2x', name: '2100–23FF', dids: () => rng('2100', '23FF'), on: false },
+  { id: 'fx', name: 'F000–F1FF (identification)', dids: () => rng('F000', 'F1FF'), on: false },
+];
+try { const q = JSON.parse(localStorage.getItem('ds7queue') || '{}'); QUEUE.forEach(x => { if (x.id in q) x.on = q[x.id]; }); } catch (e) {}
+function renderQueue() {
+  $('scanQueue').innerHTML = QUEUE.map(q => `<tr><td><label><input type="checkbox" data-q="${q.id}" ${q.on ? 'checked' : ''}> ${q.name}</label></td><td class="small">${q.dids().length} codes</td><td id="qst_${q.id}" class="small">${q.st || ''}</td></tr>`).join('');
+  $('scanQueue').querySelectorAll('input').forEach(i => i.onchange = () => {
+    QUEUE.find(q => q.id === i.dataset.q).on = i.checked;
+    localStorage.setItem('ds7queue', JSON.stringify(Object.fromEntries(QUEUE.map(q => [q.id, q.on]))));
+  });
+}
+function setQSt(q, txt) { q.st = txt; const el = q.id === 'custom' ? $('qCustomSt') : $('qst_' + q.id); if (el) el.textContent = txt; }
+async function scanDids(list, q) {
+  let hits = 0, i = 0;
+  for (const did of list) {
+    if (!scanning || !connected) return { hits, stopped: true };
     await ensureSession();
-    const did = hex4(d);
-    const r = await send('22' + did, 1500);
-    const by = toBytes(r);
+    const d = parseInt(did, 16);
+    const by = toBytes(await send('22' + did, 1500));
     if (by && by[0] === 0x62 && by[1] === (d >> 8) && by[2] === (d & 255)) {
       const hex = by.slice(3).map(hex2).join(' ');
       FOUND[did] = { hex, prev: FOUND[did]?.hex && FOUND[did].hex !== hex ? FOUND[did].hex : (FOUND[did]?.prev || '') };
-      hits++; renderFound();
+      hits++;
     }
-    $('scanInfo').textContent = `Scanning ${did} … ${hits} answered`;
+    i++;
+    if (i % 8 === 0 || i === list.length) { setQSt(q, `scanning ${Math.round(100 * i / list.length)}% · ${hits} found`); renderFound(); }
+  }
+  return { hits, stopped: false };
+}
+async function scan() {
+  if (logging) { alert('Stop logging first.'); return; }
+  const jobs = QUEUE.filter(q => q.on);
+  if ($('qCustomOn').checked) {
+    const a = parseInt($('scanFrom').value, 16), b = parseInt($('scanTo').value, 16);
+    if (isNaN(a) || isNaN(b) || b < a) { alert('Enter a custom hex range like 0100 to 01FF'); return; }
+    jobs.push({ id: 'custom', name: 'Custom', dids: () => rng(hex4(a), hex4(b)) });
+  }
+  if (!jobs.length) { alert('Tick at least one range.'); return; }
+  scanning = true; $('btnStopScan').disabled = false; $('btnScan').disabled = true;
+  jobs.forEach(q => setQSt(q, 'waiting'));
+  await setHeader('PSA'); sessionOpenedAt = 0;
+  await send('ATST19'); // ~100 ms reply timeout to speed up scanning
+  let done = 0;
+  for (const q of jobs) {
+    $('scanInfo').textContent = `Scanning ${q.name} (${done + 1} of ${jobs.length})…`;
+    setQSt(q, 'scanning 0%');
+    const r = await scanDids(q.dids(), q);
+    if (r.stopped) { setQSt(q, `stopped · ${r.hits} found`); jobs.slice(done + 1).forEach(x => setQSt(x, 'skipped')); break; }
+    setQSt(q, `✓ ${r.hits} found`); done++;
   }
   await send('ATST32');
-  $('scanInfo').textContent = `Done ${hex4(a)}–${hex4(b)}: ${hits} codes answered. Total found: ${Object.keys(FOUND).length}`;
+  renderFound();
+  $('scanInfo').textContent = `${done} of ${jobs.length} done. Total codes found: ${Object.keys(FOUND).length}. Tap "Download found list" and send it.`;
   scanning = false; $('btnStopScan').disabled = true; $('btnScan').disabled = !connected;
 }
 async function reread() {
@@ -718,7 +765,7 @@ $('cmd').addEventListener('keydown', e => { if (e.key === 'Enter') $('btnSend').
 $('btnTermClear').onclick = () => $("termOut").textContent = '';
 
 // ---------- start ----------
-renderPids(); renderPsa(); renderDids(); renderFound(); renderVals(); checkRecover();
+renderQueue(); renderPids(); renderPsa(); renderDids(); renderFound(); renderVals(); checkRecover();
 if (!navigator.bluetooth) setStatus('No Web Bluetooth here — use Chrome on Android/Windows');
 </script>
 </body>
