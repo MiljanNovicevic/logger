@@ -58,9 +58,15 @@
       <label><input type="checkbox" id="recAudio" checked> also save audio file</label>
     </div>
     <div class="row">
-      <input id="markText" placeholder="Marker text" value="tick stopped" style="flex:1;min-width:120px">
+      <input id="markText" placeholder="Marker text, e.g. N-D test" style="flex:1;min-width:120px">
       <button id="btnMark">Add marker</button>
     </div>
+    <div class="row">
+      <button class="qm" data-m="tick present">Tick present</button>
+      <button class="qm" data-m="tick quieter">Tick quieter</button>
+      <button class="qm" data-m="tick gone">Tick gone</button>
+    </div>
+    <div id="markToast" class="small" style="min-height:18px;color:#1b7a2e;font-weight:bold"></div>
     <div class="row">
       <button id="btnCsv" disabled>Download CSV</button>
       <button id="btnAudio" disabled>Download audio</button>
@@ -615,7 +621,20 @@ $('btnMic').onclick = async () => {
 
 // ---------- logging ----------
 let csvSaved = false, logging = false, rows = [], logCols = [], pendingMarker = '', t0 = 0;
-$('btnMark').onclick = () => { pendingMarker = ($('markText').value || 'mark') + (pendingMarker ? ' | ' + pendingMarker : ''); };
+let toastTimer = null;
+function markToast(msg, bad) {
+  const el = $('markToast'); el.textContent = msg; el.style.color = bad ? '#b3261e' : '#1b7a2e';
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => el.textContent = '', 4000);
+}
+function addMarker(text) {
+  text = (text || '').trim() || 'mark';
+  if (!logging) { markToast('Not logging: start the log first, then add markers.', true); return; }
+  pendingMarker = pendingMarker ? pendingMarker + ' | ' + text : text;
+  markToast('✓ Marker added: "' + text + '" at ' + ((Date.now() - t0) / 1000).toFixed(0) + ' s');
+}
+$('btnMark').onclick = () => { addMarker($('markText').value); $('markText').value = ''; };
+$('markText').addEventListener('keydown', e => { if (e.key === 'Enter') $('btnMark').click(); });
+document.querySelectorAll('.qm').forEach(b => b.onclick = () => addMarker(b.dataset.m));
 
 async function readAll() {
   const row = {};
