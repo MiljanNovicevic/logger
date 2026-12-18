@@ -524,7 +524,7 @@ $('btnMic').onclick = async () => {
 };
 
 // ---------- logging ----------
-let logging = false, rows = [], logCols = [], pendingMarker = '', t0 = 0, wakeLock = null;
+let csvSaved = false, logging = false, rows = [], logCols = [], pendingMarker = '', t0 = 0, wakeLock = null;
 $('btnMark').onclick = () => { pendingMarker = ($('markText').value || 'mark') + (pendingMarker ? ' | ' + pendingMarker : ''); };
 
 async function readAll() {
@@ -566,6 +566,8 @@ async function readAll() {
 
 async function startLogging() {
   if (!connected) return;
+  if (rows.length && !csvSaved && !confirm('The previous log (' + rows.length + ' rows) has not been downloaded. Start a new log anyway?')) return;
+  csvSaved = false;
   rows = []; logCols = columns(); t0 = Date.now(); pendingMarker = ''; mic.startedAt = 0;
   logging = true; sessionOpenedAt = 0;
   $('btnLog').textContent = 'Stop logging'; $('btnLog').className = 'red';
@@ -604,6 +606,7 @@ function stopLogging() {
   if (mic.rec && mic.rec.state !== 'inactive') mic.rec.stop();
   wakeLock?.release?.(); wakeLock = null;
   backup();
+  if (rows.length) { try { $('btnCsv').onclick(); } catch (e) {} }  // auto-save so a new log can't overwrite it
 }
 $('btnLog').onclick = () => { $('btnRecover').style.display = 'none'; logging ? stopLogging() : startLogging(); };
 
@@ -640,6 +643,7 @@ $('btnCsv').onclick = () => {
   out += cols.map(c => csvCell(c.name)).join(',') + '\n';
   rows.forEach(r => out += cols.map(c => csvCell(r[c.key])).join(',') + '\n');
   download('ds7_log_' + stamp() + '.csv', new Blob([out], { type: 'text/csv' }));
+  csvSaved = true;
 };
 $('btnAudio').onclick = () => {
   if (!mic.blob) return;
