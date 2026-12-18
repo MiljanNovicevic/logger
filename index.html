@@ -65,7 +65,7 @@
       <button id="btnCsv" disabled>Download CSV</button>
       <button id="btnAudio" disabled>Download audio</button>
       <button id="btnRecover" style="display:none">Recover previous log</button>
-      <span class="small" id="logInfo">0 rows</span>
+      <span class="small" id="logInfo">0 rows</span> <span class="small" id="wakeInfo"></span>
     </div>
   </div>
   <div class="grid" id="vals"></div>
@@ -183,6 +183,37 @@ const SERVICES = [
   '0000ffe0-0000-1000-8000-00805f9b34fb',
   '000018f0-0000-1000-8000-00805f9b34fb',
 ];
+
+// ---------- keep screen on while connected ----------
+let wakeLock = null, wakeVideo = null;
+function wakeNote(t) { const el = $('wakeInfo'); if (el) el.textContent = t; }
+async function keepAwake() {
+  if (!connected || document.visibilityState !== 'visible') return;
+  if (wakeLock && !wakeLock.released) return;
+  try {
+    wakeLock = await navigator.wakeLock.request('screen');
+    wakeLock.addEventListener('release', () => { wakeNote('screen lock: released'); setTimeout(keepAwake, 500); });
+    wakeNote('screen stays on');
+    return;
+  } catch (e) { wakeNote('screen stays on (fallback)'); }
+  // fallback: a tiny muted looping video keeps most Android browsers awake
+  try {
+    if (!wakeVideo) {
+      const c = document.createElement('canvas'); c.width = c.height = 2;
+      const g = c.getContext('2d'); setInterval(() => { g.fillStyle = Date.now() % 2000 < 1000 ? '#000' : '#010101'; g.fillRect(0, 0, 2, 2); }, 1000);
+      wakeVideo = document.createElement('video'); wakeVideo.muted = true; wakeVideo.loop = true; wakeVideo.playsInline = true;
+      wakeVideo.style.cssText = 'position:fixed;width:1px;height:1px;opacity:0.01;bottom:0;left:0';
+      wakeVideo.srcObject = c.captureStream(1); document.body.appendChild(wakeVideo);
+    }
+    await wakeVideo.play();
+  } catch (e) { wakeNote('screen may lock: keep tapping or raise the screen timeout'); }
+}
+function releaseAwake() {
+  try { wakeLock?.release?.(); } catch (e) {}
+  wakeLock = null; if (wakeVideo) wakeVideo.pause(); wakeNote('');
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') keepAwake(); });
+
 let device = null, txC = null, rxC = null, rxBuf = '', waiter = null, connected = false;
 let queue = Promise.resolve();
 const enc = new TextEncoder(), dec = new TextDecoder();
@@ -214,7 +245,7 @@ async function connect() {
       rxBuf += dec.decode(e.target.value);
       if (rxBuf.includes('>') && waiter) { const r = rxBuf; rxBuf = ''; waiter(r); }
     });
-    connected = true;
+    connected = true; keepAwake();
     setStatus('Initialising adapter…');
     await initElm();
     setStatus('Connected: ' + (device.name || 'adapter'));
@@ -227,7 +258,7 @@ async function connect() {
   }
 }
 function onDisconnect() {
-  connected = false; setStatus('Disconnected');
+  connected = false; setStatus('Disconnected'); releaseAwake();
   $('btnConnect').textContent = 'Connect';
   ['btnScan', 'btnSend', 'btnReread'].forEach(id => $(id).disabled = true);
   if (logging) termLog('Connection lost while logging — reconnect and start again; existing rows are kept.', true);
@@ -524,7 +555,7 @@ $('btnMic').onclick = async () => {
 };
 
 // ---------- logging ----------
-let csvSaved = false, logging = false, rows = [], logCols = [], pendingMarker = '', t0 = 0, wakeLock = null;
+let csvSaved = false, logging = false, rows = [], logCols = [], pendingMarker = '', t0 = 0;
 $('btnMark').onclick = () => { pendingMarker = ($('markText').value || 'mark') + (pendingMarker ? ' | ' + pendingMarker : ''); };
 
 async function readAll() {
@@ -572,7 +603,7 @@ async function startLogging() {
   logging = true; sessionOpenedAt = 0;
   $('btnLog').textContent = 'Stop logging'; $('btnLog').className = 'red';
   $('btnCsv').disabled = true;
-  try { wakeLock = await navigator.wakeLock?.request('screen'); } catch (e) {}
+  keepAwake();
   if (mic.on && $('recAudio').checked) {
     mic.chunks = []; mic.blob = null;
     mic.rec = new MediaRecorder(mic.stream);
@@ -604,7 +635,6 @@ function stopLogging() {
   $('btnLog').disabled = !connected;
   $('btnCsv').disabled = rows.length === 0;
   if (mic.rec && mic.rec.state !== 'inactive') mic.rec.stop();
-  wakeLock?.release?.(); wakeLock = null;
   backup();
   if (rows.length) { try { $('btnCsv').onclick(); } catch (e) {} }  // auto-save so a new log can't overwrite it
 }
