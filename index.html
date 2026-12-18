@@ -74,6 +74,11 @@
 <!-- SETUP -->
 <section id="setup">
   <div class="card">
+    <h3>Quick presets</h3>
+    <div class="row" id="presetBtns"></div>
+    <div class="small" id="presetInfo">Tap a preset to tick the right values below. You can still change single boxes afterwards.</div>
+  </div>
+  <div class="card">
     <h3>Standard OBD values (engine ECU 7E0)</h3>
     <div id="pidList"></div>
   </div>
@@ -451,7 +456,7 @@ function renderPsa() {
     const d = p[profile()];
     const l = document.createElement('label'); l.className = 'row';
     l.innerHTML = `<input type="checkbox" ${p.on ? 'checked' : ''} ${d ? '' : 'disabled'}> ${p.name} <span class="small">${d ? d[0] : 'not on this computer'}${p.note ? ' — ' + p.note : ''}</span>`;
-    l.querySelector('input').onchange = e => { p.on = e.target.checked; saveCfg(); renderVals(); };
+    l.querySelector('input').onchange = e => { p.on = e.target.checked; curPreset = ''; saveCfg(); renderVals(); renderPresets(); };
     $('psaList').appendChild(l);
   });
 }
@@ -473,19 +478,49 @@ function saveCfg() {
   localStorage.setItem('ds7cfg2', JSON.stringify({
     pids: Object.fromEntries(PIDS.map(p => [p.id, p.on])),
     psa: Object.fromEntries(PSA.map(p => [p.k, p.on])), profile: profile(),
-    session: $('session').value, interval: $('interval').value, dids: DIDS,
+    session: $('session').value, interval: $('interval').value, dids: DIDS, preset: typeof curPreset === 'undefined' ? '' : curPreset,
   }));
 }
 $('session').onchange = () => { sessionOpenedAt = 0; saveCfg(); };
 $('profile').onchange = () => { saveCfg(); renderPsa(); renderVals(); };
 $('interval').onchange = saveCfg;
 
+
+// ---------- one-tap logging presets ----------
+const PRESETS = {
+  tick:   { name: '1 Tick hunt', desc: 'Cold start at idle: oil system, warm-up switches, injector balance. Fast (about 1.5 s per row).',
+            psa: ['oilp', 'oilpt', 'oilv', 'oilt', 'clt', 'rpm', 'sync', 'inj1', 'inj2', 'inj3', 'inj4', 'qinj2', 'egrbp', 'altld', 'batA', 'tturb', 'offt'], pids: ['ATRV', '0D'] },
+  engine: { name: '2 Engine health', desc: 'Normal driving: oil, fuel, rail, boost, air, injectors, EGR.',
+            psa: ['oilp', 'oilpt', 'oilt', 'clt', 'rpm', 'rail', 'railt', 'lpf', 'fuelt', 'inj1', 'inj2', 'inj3', 'inj4', 'qinj2', 'boost', 'maf', 'egr', 'tturb', 'offt'], pids: ['ATRV', '0D', '04', '0F'] },
+  dpf:    { name: '3 DPF / emissions', desc: 'Soot, regeneration, exhaust temps, oil dilution, AdBlue. Best on a longer drive.',
+            psa: ['rpm', 'clt', 'oilt', 'soot', 'dpfdp', 'regen', 'regkm', 'regavg', 'tturb', 'tcat', 'egr', 'dil', 'adblue'], pids: ['ATRV', '0D'] },
+  full:   { name: '4 Engine + DPF', desc: 'Presets 2 and 3 together. Slower (about 2.5 s per row), fine for long drives.',
+            psa: ['oilp', 'oilpt', 'oilt', 'clt', 'rpm', 'rail', 'railt', 'inj1', 'inj2', 'inj3', 'inj4', 'qinj2', 'boost', 'maf', 'egr', 'soot', 'dpfdp', 'regen', 'regkm', 'tturb', 'tcat', 'dil', 'adblue', 'offt'], pids: ['ATRV', '0D', '04'] },
+};
+var curPreset = (() => { try { return JSON.parse(localStorage.getItem('ds7cfg2') || '{}').preset || ''; } catch (e) { return ''; } })();
+function applyPreset(id) {
+  if (logging) { alert('Stop the log before changing preset.'); return; }
+  const pr = PRESETS[id];
+  PSA.forEach(p => p.on = pr.psa.includes(p.k));
+  PIDS.forEach(p => p.on = pr.pids.includes(p.id));
+  curPreset = id; saveCfg(); renderPids(); renderPsa(); renderVals(); renderPresets();
+}
+function renderPresets() {
+  const box = $('presetBtns'); box.innerHTML = '';
+  Object.entries(PRESETS).forEach(([id, pr]) => {
+    const b = document.createElement('button'); b.textContent = pr.name;
+    if (id === curPreset) b.className = 'pri';
+    b.onclick = () => applyPreset(id); box.appendChild(b);
+  });
+  $('presetInfo').textContent = curPreset ? 'Active: ' + PRESETS[curPreset].name + ' — ' + PRESETS[curPreset].desc : 'Tap a preset to tick the right values below. You can still change single boxes afterwards.';
+}
+
 function renderPids() {
   $('pidList').innerHTML = '';
   PIDS.forEach(p => {
     const l = document.createElement('label'); l.className = 'row';
     l.innerHTML = `<input type="checkbox" ${p.on ? 'checked' : ''}> ${p.name} <span class="small">${p.id === 'ATRV' ? '' : '01' + p.id}</span>`;
-    l.querySelector('input').onchange = e => { p.on = e.target.checked; saveCfg(); renderVals(); };
+    l.querySelector('input').onchange = e => { p.on = e.target.checked; curPreset = ''; saveCfg(); renderVals(); renderPresets(); };
     $('pidList').appendChild(l);
   });
 }
@@ -693,7 +728,7 @@ $('btnCsv').onclick = () => {
   const raws = [...new Set(logCols.filter(c => c.raw).map(c => c.raw))];
   raws.forEach(r => cols.push({ key: r, name: 'raw ' + r.slice(1) }));
   cols.push({ key: 'marker', name: 'marker' });
-  let out = '# DS7 Logger; profile ' + profile() + '; ECU ID ' + ecuIdent + '; engine off before start ' + (offTime || 'n/a') + '; audio started at t=' + (mic.startedAt ? ((mic.startedAt - t0) / 1000).toFixed(2) + ' s' : 'n/a') + '\n';
+  let out = '# DS7 Logger; preset ' + (curPreset ? PRESETS[curPreset].name : 'custom') + '; profile ' + profile() + '; ECU ID ' + ecuIdent + '; engine off before start ' + (offTime || 'n/a') + '; audio started at t=' + (mic.startedAt ? ((mic.startedAt - t0) / 1000).toFixed(2) + ' s' : 'n/a') + '\n';
   out += cols.map(c => csvCell(c.name)).join(',') + '\n';
   rows.forEach(r => out += cols.map(c => csvCell(r[c.key])).join(',') + '\n');
   download('ds7_log_' + stamp() + '.csv', new Blob([out], { type: 'text/csv' }));
@@ -828,7 +863,7 @@ $('cmd').addEventListener('keydown', e => { if (e.key === 'Enter') $('btnSend').
 $('btnTermClear').onclick = () => $("termOut").textContent = '';
 
 // ---------- start ----------
-renderQueue(); renderPids(); renderPsa(); renderDids(); renderFound(); renderVals(); checkRecover();
+renderQueue(); renderPresets(); renderPids(); renderPsa(); renderDids(); renderFound(); renderVals(); checkRecover();
 if (!navigator.bluetooth) setStatus('No Web Bluetooth here — use Chrome on Android/Windows');
 </script>
 </body>
