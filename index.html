@@ -758,8 +758,9 @@ async function scan() {
   }
   await send('ATST32');
   renderFound();
-  $('scanInfo').textContent = `${done} of ${jobs.length} done. Total codes found: ${Object.keys(FOUND).length}. Tap "Download found list" and send it.`;
+  $('scanInfo').textContent = `${done} of ${jobs.length} done. Total codes found: ${Object.keys(FOUND).length}. The list was saved to Downloads automatically.`;
   scanning = false; $('btnStopScan').disabled = true; $('btnScan').disabled = !connected;
+  if (Object.keys(FOUND).length) $('btnScanCsv').onclick();
 }
 async function reread() {
   if (logging) { alert('Stop logging first.'); return; }
@@ -776,7 +777,8 @@ async function reread() {
     $('scanInfo').textContent = `Re-reading ${did} … ${changed} changed`;
   }
   renderFound();
-  $('scanInfo').textContent = `Re-read done: ${changed} codes changed (shown in orange, old value on the right).`;
+  $('scanInfo').textContent = `Re-read done: ${changed} codes changed (shown in orange, old value on the right). Saved to Downloads.`;
+  if (Object.keys(FOUND).length) $('btnScanCsv').onclick();
 }
 $('btnScan').onclick = scan;
 $('btnStopScan').onclick = () => scanning = false;
