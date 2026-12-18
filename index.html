@@ -309,7 +309,18 @@ async function initElm() {
   ecuIdent = b ? b.map(hex2).join('') : id.replace(/\n/g, ' ');
   $('ecuIdent').textContent = 'Engine computer ID (22F0FE): ' + ecuIdent;
   termLog('Engine computer ID 22F0FE → ' + ecuIdent, true);
+  // how long the engine was off before this start (DiagBox: MP_TEMPS_ARRET_MOTEUR, seconds)
+  try {
+    const ob = toBytes(await send('22D477', 2000));
+    if (ob && ob[0] === 0x62 && ob.length >= 7) {
+      const sec = ((ob[3] << 24) >>> 0) + (ob[4] << 16) + (ob[5] << 8) + ob[6];
+      offTime = Math.floor(sec / 3600) + ' h ' + Math.round((sec % 3600) / 60) + ' min';
+      $('ecuIdent').textContent += ' · engine was off for ' + offTime + ' before this start';
+      termLog('Engine off time 22D477 → ' + sec + ' s', true);
+    }
+  } catch (e) {}
 }
+let offTime = '';
 let ecuIdent = '';
 
 // header switching between standard OBD (7E0/7E8) and PSA engine ECU (6A8/688)
@@ -402,7 +413,11 @@ const PSA = [
   { k: 'boost', name: 'Boost pressure', unit: 'bar', on: false, DCM71: ['D4D9', 4, 2, 0, 0.001, 0], EDC17C60: ['D47E', 4, 2, 1, 0.001, 0] },
   { k: 'maf',   name: 'Air mass measured', unit: 'mg/stroke', on: false, DCM71: ['D488', 4, 2, 0, 0.1, 0], EDC17C60: ['D488', 4, 2, 0, 1, 0] },
   { k: 'qinj',  name: 'Injected quantity', unit: 'mg/stroke', on: false, DCM71: ['D563', 4, 2, 0, 0.1, 0], EDC17C60: ['D563', 4, 2, 1, 0.1, 0] },
-  { k: 'soot',  name: 'DPF soot mass', unit: 'g', on: false, DCM71: ['D526', 8, 2, 0, 1 / 128, 0], EDC17C60: ['D526', 4, 2, 0, 1 / 128, 0] },
+  { k: 'soot',  name: 'DPF soot load', unit: 'g/l', on: false, DCM71: ['D54A', 4, 2, 0, 1 / 1024, 0], EDC17C60: ['D526', 4, 2, 0, 1 / 128, 0] },
+  { k: 'regkm', name: 'Distance since last DPF regeneration', unit: 'km', on: false, DCM71: ['D519', 4, 2, 0, 0.0625, 0], EDC17C60: ['D519', 4, 2, 0, 0.0625, 0] },
+  { k: 'regavg', name: 'Average distance between last 10 regenerations', unit: 'km', on: false, DCM71: ['D525', 4, 2, 0, 0.0625, 0], EDC17C60: ['D525', 4, 2, 0, 0.0625, 0] },
+  { k: 'adblue', name: 'AdBlue range left', unit: 'km', on: false, DCM71: ['D513', 4, 1, 0, 50, 0], EDC17C60: ['D513', 4, 1, 0, 50, 0] },
+  { k: 'offt',  name: 'Engine off time before this start', unit: 'min', on: false, DCM71: ['D477', 4, 4, 0, 1 / 60, 0], EDC17C60: ['D477', 4, 4, 0, 1 / 60, 0] },
   { k: 'dpfdp', name: 'DPF differential pressure', unit: '', on: false, DCM71: ['D520', 4, 2, 0, 0.001, 0], EDC17C60: ['D520', 4, 2, 1, 1, 0] },
   { k: 'regen', name: 'DPF regeneration state', unit: '', on: false, DCM71: ['D521', 4, 1, 0, 1, 0], EDC17C60: ['D521', 4, 1, 0, 1, 0] },
   { k: 'dil',   name: 'Oil dilution', unit: '%', on: false, DCM71: ['D51F', 4, 2, 0, 0.0625, 0], EDC17C60: ['D51F', 4, 2, 0, 0.0625, 0] },
@@ -669,7 +684,7 @@ $('btnCsv').onclick = () => {
   const raws = [...new Set(logCols.filter(c => c.raw).map(c => c.raw))];
   raws.forEach(r => cols.push({ key: r, name: 'raw ' + r.slice(1) }));
   cols.push({ key: 'marker', name: 'marker' });
-  let out = '# DS7 Logger; profile ' + profile() + '; ECU ID ' + ecuIdent + '; audio started at t=' + (mic.startedAt ? ((mic.startedAt - t0) / 1000).toFixed(2) + ' s' : 'n/a') + '\n';
+  let out = '# DS7 Logger; profile ' + profile() + '; ECU ID ' + ecuIdent + '; engine off before start ' + (offTime || 'n/a') + '; audio started at t=' + (mic.startedAt ? ((mic.startedAt - t0) / 1000).toFixed(2) + ' s' : 'n/a') + '\n';
   out += cols.map(c => csvCell(c.name)).join(',') + '\n';
   rows.forEach(r => out += cols.map(c => csvCell(r[c.key])).join(',') + '\n');
   download('ds7_log_' + stamp() + '.csv', new Blob([out], { type: 'text/csv' }));
