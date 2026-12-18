@@ -65,7 +65,7 @@
       <button id="btnCsv" disabled>Download CSV</button>
       <button id="btnAudio" disabled>Download audio</button>
       <button id="btnRecover" style="display:none">Recover previous log</button>
-      <span class="small" id="logInfo">0 rows</span> <span class="small" id="wakeInfo"></span>
+      <span class="small" id="logInfo">0 rows</span> <div id="dpfBanner" style="display:none;margin-top:6px;padding:8px;border-radius:8px;background:#fff3e0;color:#7a4100;font-weight:bold"></div> <span class="small" id="wakeInfo"></span>
     </div>
   </div>
   <div class="grid" id="vals"></div>
@@ -654,10 +654,44 @@ async function readAll() {
   return row;
 }
 
+
+// ---------- DPF regeneration watcher (works when regen state / km-since-regen / soot are logged) ----------
+const dpf = { active: false, starts: [], ends: [], completed: false, firstKm: null, lastKm: null, sootStart: null, sootNow: null, maxTurb: 0, seen: false };
+function dpfReset() { Object.assign(dpf, { active: false, starts: [], ends: [], completed: false, firstKm: null, lastKm: null, sootStart: null, sootNow: null, maxTurb: 0, seen: false }); dpfShow(); }
+function dpfWatch(row) {
+  const st = row.xregen, km = row.xregkm, soot = row.xsoot, tt = row.xtturb;
+  if (typeof st !== 'number' && typeof km !== 'number') return;
+  dpf.seen = true;
+  if (typeof tt === 'number' && tt > dpf.maxTurb) dpf.maxTurb = tt;
+  if (typeof soot === 'number') { if (dpf.sootStart === null) dpf.sootStart = soot; dpf.sootNow = soot; }
+  const on = typeof st === 'number' && (st & 0x04) !== 0;   // 04 = post-injection (regeneration running)
+  if (on && !dpf.active) { dpf.active = true; dpf.starts.push(row.t); row.marker = (row.marker ? row.marker + ' | ' : '') + 'DPF regeneration started'; }
+  if (!on && dpf.active && typeof st === 'number') { dpf.active = false; dpf.ends.push(row.t); row.marker = (row.marker ? row.marker + ' | ' : '') + 'DPF regeneration ended'; }
+  if (typeof km === 'number') {
+    if (dpf.firstKm === null) dpf.firstKm = km;
+    if (dpf.lastKm !== null && dpf.lastKm > 20 && km < dpf.lastKm - 15) { dpf.completed = true; row.marker = (row.marker ? row.marker + ' | ' : '') + 'DPF regeneration completed (km counter reset)'; }
+    dpf.lastKm = km;
+  }
+  dpfShow();
+}
+function dpfSummary() {
+  if (!dpf.seen) return '';
+  const mm = t => Math.floor(t / 60) + ':' + String(Math.round(t % 60)).padStart(2, '0');
+  let s;
+  if (dpf.completed) s = 'DPF regeneration was COMPLETED during this drive.';
+  else if (dpf.active) s = 'DPF regeneration RUNNING since ' + mm(dpf.starts[dpf.starts.length - 1]) + ' — keep driving at steady speed if you can.';
+  else if (dpf.starts.length) s = 'DPF regeneration ran but was INTERRUPTED (' + dpf.starts.map((a, i) => mm(a) + '–' + (dpf.ends[i] !== undefined ? mm(dpf.ends[i]) : '?')).join(', ') + ').';
+  else s = 'No DPF regeneration during this drive.';
+  if (dpf.lastKm !== null) s += ' ' + Math.round(dpf.lastKm) + ' km since last regeneration.';
+  if (dpf.sootStart !== null) s += ' Soot ' + dpf.sootStart.toFixed(1) + ' → ' + dpf.sootNow.toFixed(1) + ' g/l.';
+  return s;
+}
+function dpfShow() { const b = $('dpfBanner'); if (!b) return; const s = dpfSummary(); b.style.display = s ? '' : 'none'; b.textContent = s; }
+
 async function startLogging() {
   if (!connected) return;
   if (rows.length && !csvSaved && !confirm('The previous log (' + rows.length + ' rows) has not been downloaded. Start a new log anyway?')) return;
-  csvSaved = false;
+  csvSaved = false; dpfReset();
   rows = []; logCols = columns(); t0 = Date.now(); pendingMarker = ''; mic.startedAt = 0;
   logging = true; sessionOpenedAt = 0;
   $('btnLog').textContent = 'Stop logging'; $('btnLog').className = 'red';
@@ -678,6 +712,7 @@ async function startLogging() {
     const now = new Date();
     row.time = now.toISOString(); row.t = ((now - t0) / 1000).toFixed(2);
     row.marker = pendingMarker; pendingMarker = '';
+    dpfWatch(row);
     rows.push(row);
     Object.assign(last, row);
     for (const c of logCols) { const el = $('v_' + c.key); if (el) el.firstChild.textContent = (row[c.key] === '' ? '–' : row[c.key]) + ' '; }
@@ -728,7 +763,7 @@ $('btnCsv').onclick = () => {
   const raws = [...new Set(logCols.filter(c => c.raw).map(c => c.raw))];
   raws.forEach(r => cols.push({ key: r, name: 'raw ' + r.slice(1) }));
   cols.push({ key: 'marker', name: 'marker' });
-  let out = '# DS7 Logger; preset ' + (curPreset ? PRESETS[curPreset].name : 'custom') + '; profile ' + profile() + '; ECU ID ' + ecuIdent + '; engine off before start ' + (offTime || 'n/a') + '; audio started at t=' + (mic.startedAt ? ((mic.startedAt - t0) / 1000).toFixed(2) + ' s' : 'n/a') + '\n';
+  let out = '# DS7 Logger; preset ' + (curPreset ? PRESETS[curPreset].name : 'custom') + '; profile ' + profile() + '; ECU ID ' + ecuIdent + '; engine off before start ' + (offTime || 'n/a') + '; ' + (dpfSummary() || 'DPF not logged') + '; audio started at t=' + (mic.startedAt ? ((mic.startedAt - t0) / 1000).toFixed(2) + ' s' : 'n/a') + '\n';
   out += cols.map(c => csvCell(c.name)).join(',') + '\n';
   rows.forEach(r => out += cols.map(c => csvCell(r[c.key])).join(',') + '\n');
   download('ds7_log_' + stamp() + '.csv', new Blob([out], { type: 'text/csv' }));
