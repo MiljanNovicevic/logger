@@ -412,7 +412,7 @@ const PSA = [
   { k: 'fuelt', name: 'Fuel temperature', unit: '°C', on: false, DCM71: ['D42A', 4, 2, 0, 0.0625, -50], EDC17C60: ['D42A', 4, 2, 1, 0.1, -273.14] },
   { k: 'boost', name: 'Boost pressure', unit: 'bar', on: false, DCM71: ['D4D9', 4, 2, 0, 0.001, 0], EDC17C60: ['D47E', 4, 2, 1, 0.001, 0] },
   { k: 'maf',   name: 'Air mass measured', unit: 'mg/stroke', on: false, DCM71: ['D488', 4, 2, 0, 0.1, 0], EDC17C60: ['D488', 4, 2, 0, 1, 0] },
-  { k: 'qinj',  name: 'Injected quantity', unit: 'mg/stroke', on: false, DCM71: ['D563', 4, 2, 0, 0.1, 0], EDC17C60: ['D563', 4, 2, 1, 0.1, 0] },
+  { k: 'qinj2', name: 'Injected quantity', unit: 'mg/stroke', on: true, DCM71: ['D563', 4, 2, 0, 0.1, 0], EDC17C60: ['D563', 4, 2, 1, 0.1, 0] },
   { k: 'soot',  name: 'DPF soot load', unit: 'g/l', on: false, DCM71: ['D54A', 4, 2, 0, 1 / 1024, 0], EDC17C60: ['D526', 4, 2, 0, 1 / 128, 0] },
   { k: 'regkm', name: 'Distance since last DPF regeneration', unit: 'km', on: false, DCM71: ['D519', 4, 2, 0, 0.0625, 0], EDC17C60: ['D519', 4, 2, 0, 0.0625, 0] },
   { k: 'regavg', name: 'Average distance between last 10 regenerations', unit: 'km', on: false, DCM71: ['D525', 4, 2, 0, 0.0625, 0], EDC17C60: ['D525', 4, 2, 0, 0.0625, 0] },
@@ -424,6 +424,15 @@ const PSA = [
   { k: 'soc',   name: 'Battery state of charge', unit: '%', on: false, DCM71: ['D467', 4, 2, 0, 0.0625, 0], EDC17C60: ['D467', 4, 2, 0, 0.0625, 0] },
   { k: 'water', name: 'Water in diesel (1 = yes)', unit: '', on: false, DCM71: ['D52C', 4, 1, 0, 1, 0], EDC17C60: ['D52C', 4, 1, 0, 1, 0] },
   { k: 'ecut',  name: 'Engine computer temperature', unit: '°C', on: false, DCM71: ['D435', 4, 2, 1, 1, 0], EDC17C60: ['D435', 4, 2, 1, 1, 0] },
+  // warm-up suspects: systems that switch state while the engine warms; compare their switch moment with when the tick stops
+  { k: 'glow',  name: 'Glow plug post-heating', unit: '%', on: true, DCM71: ['D50C', 4, 2, 0, 1 / 128, 0], EDC17C60: ['D50C', 4, 2, 0, 1 / 128, 0] },
+  { k: 'egrbp', name: 'EGR cooler bypass target', unit: '%', on: true, DCM71: ['D537', 4, 2, 0, 1 / 128, 0], EDC17C60: ['D537', 4, 2, 0, 1 / 128, 0] },
+  { k: 'egr',   name: 'EGR valve position', unit: '%', on: false, DCM71: ['D509', 4, 2, 0, 0.0625, 0], EDC17C60: ['D509', 4, 2, 0, 0.0625, 0] },
+  { k: 'altld', name: 'Alternator load', unit: '%', on: true, DCM71: ['D4A5', 4, 1, 0, 1, 0], EDC17C60: ['D4A5', 4, 1, 0, 1, 0] },
+  { k: 'altnm', name: 'Alternator torque', unit: 'Nm', on: false, DCM71: ['D715', 4, 2, 0, 0.0625, 0], EDC17C60: ['D715', 4, 2, 0, 0.0625, 0] },
+  { k: 'batA',  name: 'Battery current', unit: 'A', on: true, DCM71: ['D497', 4, 4, 1, 1 / 1024, 0], EDC17C60: ['D497', 4, 4, 1, 1 / 1024, 0] },
+  { k: 'tturb', name: 'Exhaust temp before turbine', unit: '°C', on: true, DCM71: ['D569', 4, 2, 0, 0.0625, -50], EDC17C60: ['D569', 4, 2, 0, 0.0625, -50] },
+  { k: 'tcat',  name: 'Exhaust temp before catalyst', unit: '°C', on: false, DCM71: ['D52E', 4, 2, 0, 0.1, -50], EDC17C60: ['D52E', 4, 2, 0, 0.1, -50] },
 ];
 const profile = () => $('profile').value;
 const psaActive = () => PSA.filter(p => p.on && p[profile()]);
