@@ -38,7 +38,7 @@
 </head>
 <body>
 <header>
-  <b>DS7 Logger</b> <span class="small">v19.12 15:45</span>
+  <b>DS7 Logger</b> <span class="small">v19.12 15:55</span>
   <span class="st" id="status">Not connected</span>
   <button class="pri" id="btnConnect">Connect</button>
 </header>
@@ -643,8 +643,8 @@ const PRESETS = {
             psa: ['rpm', 'clt', 'oilt', 'soot', 'dpfdp', 'regen', 'regkm', 'regavg', 'tturb', 'tcat', 'egr', 'dil', 'adblue'], pids: ['ATRV', '0D'] },
   full:   { name: '4 Engine + DPF', desc: 'Presets 2 and 3 together. Slower (about 2.5 s per row), fine for long drives.',
             psa: ['oilp', 'oilpt', 'oilt', 'clt', 'rpm', 'rail', 'railt', 'inj1', 'inj2', 'inj3', 'inj4', 'qinj2', 'boost', 'maf', 'egr', 'soot', 'dpfdp', 'regen', 'regkm', 'tturb', 'tcat', 'dil', 'adblue', 'offt'], pids: ['ATRV', '0D', '04'] },
-  gearbox: { name: '5 Gearbox', desc: 'EAT8 while driving: oil temp, gear, shifts, converter lock-up and slip, torque, line pressure solenoid. About 1.5 s per row.',
-            psa: ['bvat', 'gear', 'lever', 'shift', 'tcc', 'nmot', 'nin', 'nout', 'slip', 'tqr', 'tqd', 'tqb', 'bvped', 'slt', 'sltm', 'slu', 'slum', 'limp', 'clt'], pids: ['0D'] },
+  gearbox: { name: '5 Gearbox', desc: 'EAT8 while driving: oil temp, gear, shifts, converter lock-up and slip, torque, pressure solenoids, limp/overheat flags, oil wear counter. About 2 s per row.',
+            psa: ['bvat', 'gear', 'lever', 'shift', 'tcc', 'nmot', 'nin', 'nout', 'slip', 'tqr', 'tqd', 'tqb', 'bvped', 'slt', 'sltm', 'slu', 'slum', 'slc1m', 'slc2m', 'slc3m', 'slb1m', 'limp', 'limp2', 'bvhot', 'bvwear', 'bvdrain', 'clt'], pids: ['0D'] },
   susp:   { name: '6 Suspension', desc: 'Active Scan dampers: current asked vs measured at each corner, body heights, vertical acceleration, pitch. Drive over bumps.',
             psa: ['dcFL', 'dmFL', 'dcFR', 'dmFR', 'dcRL', 'dmRL', 'dcRR', 'dmRR', 'hFL', 'hFR', 'hRL', 'hRR', 'aFL', 'aFR', 'aR', 'pitch', 'sspd', 'sv'], pids: [] },
   seats:  { name: '7 Heated seats / battery', desc: 'Body computer: is energy management allowing the heated seats, seat supply and switches, battery charge. Log while turning the seats on.',
