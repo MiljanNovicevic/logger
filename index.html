@@ -89,7 +89,7 @@
     <div id="pidList"></div>
   </div>
   <div class="card">
-    <h3>PSA engine values (codes from DiagBox)</h3>
+    <h3>PSA values: engine, gearbox, suspension (codes from DiagBox)</h3>
     <div class="row">
       <label>Engine computer
         <select id="profile">
@@ -130,7 +130,15 @@
 <!-- SCANNER -->
 <section id="scan">
   <div class="card">
-    <h3>Find which PSA codes the engine ECU answers</h3>
+    <h3>Find the car's computers</h3>
+    <div class="small">Sends a harmless "are you there" (3E00) to every likely PSA address and lists who answers. Ignition on, engine running or off. Takes about a minute.</div>
+    <div class="row"><button id="btnFindEcus" disabled>Find computers</button></div>
+    <table><tbody id="ecuRows"></tbody></table>
+    <div class="small" id="ecuInfo"></div>
+  </div>
+  <div class="card">
+    <h3>Find which PSA codes a computer answers</h3>
+    <div class="row"><label>Computer <select id="scanEcu"></select></label></div>
     <div class="small">Tick what to scan, then tap Scan selected. Ranges run one after another and each gets a checkmark when finished. Engine idling and warm is best.</div>
     <table id="scanQueue"></table>
     <div class="row">
@@ -261,7 +269,7 @@ async function connect() {
     await initElm();
     setStatus('Connected: ' + (device.name || 'adapter'));
     $('btnConnect').textContent = 'Disconnect';
-    ['btnLog', 'btnScan', 'btnSend', 'btnReread'].forEach(id => $(id).disabled = false);
+    ['btnLog', 'btnScan', 'btnSend', 'btnReread', 'btnFindEcus'].forEach(id => $(id).disabled = false);
   } catch (e) {
     setStatus('Not connected');
     termLog('ERROR ' + e.message, true);
@@ -271,7 +279,7 @@ async function connect() {
 function onDisconnect() {
   connected = false; setStatus('Disconnected'); releaseAwake();
   $('btnConnect').textContent = 'Connect';
-  ['btnScan', 'btnSend', 'btnReread'].forEach(id => $(id).disabled = true);
+  ['btnScan', 'btnSend', 'btnReread', 'btnFindEcus'].forEach(id => $(id).disabled = true);
   if (logging) termLog('Connection lost while logging — reconnect and start again; existing rows are kept.', true);
   stopLogging();
 }
@@ -335,31 +343,42 @@ let offTime = '';
 let ecuIdent = '';
 
 // header switching between standard OBD (7E0/7E8) and PSA engine ECU (6A8/688)
-let curHeader = '', sessionOpenedAt = 0;
+// ---------- PSA computers (CAN request / reply addresses) ----------
+const ECUS = {
+  ENG:  { name: 'Engine', tx: '6A8', rx: '688' },
+  BVA:  { name: 'Gearbox (EAT8)', tx: '6A9', rx: '689' },         // PSA family BOITEVIT (BVA_EATN8)
+  SUSP: { name: 'Active Scan suspension', tx: '6B0', rx: '690' },  // PSA family CSS / AMORT (piloted dampers)
+  CAM:  { name: 'Front camera (road scan)', tx: '6B6', rx: '696' }, // PSA family ARTIV
+};
+try { const a = JSON.parse(localStorage.getItem('ds7ecus') || '{}'); Object.keys(a).forEach(k => { if (ECUS[k] && k !== 'ENG') Object.assign(ECUS[k], a[k]); }); } catch (e) {}
+const saveEcus = () => localStorage.setItem('ds7ecus', JSON.stringify(Object.fromEntries(Object.entries(ECUS).map(([k, e]) => [k, { tx: e.tx, rx: e.rx }]))));
+// header switching between standard OBD (7E0/7E8) and a PSA computer (ECUS key; 'PSA' = engine)
+let curHeader = '', sessionOpenedAt = {}, lastTesterPresent = {};
 async function setHeader(which) {
+  if (which === 'PSA') which = 'ENG';
   if (curHeader === which) return true;
   if (which === 'OBD') {
     await send('ATSH7E0'); await send('ATCRA7E8'); await send('ATFCSM0');
   } else {
-    await send('ATSH6A8'); await send('ATCRA688');
-    await send('ATFCSH6A8'); await send('ATFCSD300000'); await send('ATFCSM1');
+    const e = ECUS[which];
+    await send('ATSH' + e.tx); await send('ATCRA' + e.rx);
+    await send('ATFCSH' + e.tx); await send('ATFCSD300000'); await send('ATFCSM1');
   }
   curHeader = which; return true;
 }
 async function ensureSession() {
   const s = $('session').value;
   if (!s) return;
-  const now = Date.now();
-  if (now - sessionOpenedAt > 60000) {             // (re)open session every minute
+  const now = Date.now(), k = curHeader;
+  if (now - (sessionOpenedAt[k] || 0) > 60000) {             // (re)open session every minute, per computer
     const r = await send(s);
-    termLog('Session ' + s + ' → ' + r, true);
-    sessionOpenedAt = now;
-  } else if (now - lastTesterPresent > 2000) {
+    termLog(k + ' session ' + s + ' → ' + r, true);
+    sessionOpenedAt[k] = now;
+  } else if (now - (lastTesterPresent[k] || 0) > 2000) {
     await send('3E00', 1000);
-    lastTesterPresent = now;
+    lastTesterPresent[k] = now;
   }
 }
-let lastTesterPresent = 0;
 
 // Turn an ELM reply into a byte array (handles ISO-TP multi-frame "0:..","1:..")
 function toBytes(resp) {
@@ -446,7 +465,9 @@ const PSA = [
   { k: 'tcat',  name: 'Exhaust temp before catalyst', unit: '°C', on: false, DCM71: ['D52E', 4, 2, 0, 0.1, -50], EDC17C60: ['D52E', 4, 2, 0, 0.1, -50] },
 ];
 const profile = () => $('profile').value;
-const psaActive = () => PSA.filter(p => p.on && p[profile()]);
+const defOf = p => p.any || p[profile()];          // gearbox/suspension values use one definition whatever the engine profile
+const ecuOf = p => p.ecu || 'ENG';
+const psaActive = () => PSA.filter(p => p.on && defOf(p));
 function decodePsa(def, bytes) {
   const [did, pos, len, signed, f, o] = def;
   if (!bytes || bytes[0] !== 0x62 || bytes[1] !== parseInt(did.slice(0, 2), 16) || bytes[2] !== parseInt(did.slice(2), 16)) return '';
@@ -458,8 +479,14 @@ function decodePsa(def, bytes) {
 }
 function renderPsa() {
   $('psaList').innerHTML = '';
+  let grp = '';
   PSA.forEach(p => {
-    const d = p[profile()];
+    const d = defOf(p);
+    if (ecuOf(p) !== grp) {
+      grp = ecuOf(p); const e = ECUS[grp];
+      const h = document.createElement('h4'); h.textContent = e.name + ' computer (' + e.tx + ' → ' + e.rx + ')';
+      $('psaList').appendChild(h);
+    }
     const l = document.createElement('label'); l.className = 'row';
     l.innerHTML = `<input type="checkbox" ${p.on ? 'checked' : ''} ${d ? '' : 'disabled'}> ${p.name} <span class="small">${d ? d[0] : 'not on this computer'}${p.note ? ' — ' + p.note : ''}</span>`;
     l.querySelector('input').onchange = e => { p.on = e.target.checked; curPreset = ''; saveCfg(); renderVals(); renderPresets(); };
@@ -487,7 +514,7 @@ function saveCfg() {
     session: $('session').value, interval: $('interval').value, dids: DIDS, preset: typeof curPreset === 'undefined' ? '' : curPreset,
   }));
 }
-$('session').onchange = () => { sessionOpenedAt = 0; saveCfg(); };
+$('session').onchange = () => { sessionOpenedAt = {}; saveCfg(); };
 $('profile').onchange = () => { saveCfg(); renderPsa(); renderVals(); };
 $('interval').onchange = saveCfg;
 
@@ -573,7 +600,7 @@ function decodeDid(d, bytes) {
 let last = {};
 function columns() {
   const cols = [];
-  psaActive().forEach(p => cols.push({ key: 'x' + p.k, name: p.name, unit: p.unit, raw: 'r' + p[profile()][0] }));
+  psaActive().forEach(p => cols.push({ key: 'x' + p.k, name: p.name, unit: p.unit, raw: 'r' + (ecuOf(p) === 'ENG' ? '' : ecuOf(p) + '_') + defOf(p)[0] }));
   PIDS.filter(p => p.on).forEach(p => cols.push({ key: 'p' + p.id, name: p.name, unit: p.unit }));
   DIDS.forEach(d => cols.push({ key: 'd' + d.did + '_' + d.start, name: d.name, unit: '', raw: 'r' + d.did }));
   if (mic.on) { cols.push({ key: 'micRms', name: 'Mic avg', unit: 'dB' }); cols.push({ key: 'micPeak', name: 'Mic peak', unit: 'dB' }); }
@@ -649,14 +676,17 @@ async function readAll() {
   }
   const seen = {};
   const psa = psaActive();
-  if (psa.length) {
-    await setHeader('PSA');
+  for (const ek of Object.keys(ECUS)) {             // one computer at a time, so the header changes at most once per computer per row
+    const list = psa.filter(p => ecuOf(p) === ek);
+    if (!list.length) continue;
+    await setHeader(ek);
     await ensureSession();
-    for (const p of psa) {
-      const did = p[profile()][0];
-      if (!(did in seen)) seen[did] = toBytes(await send('22' + did, 1500));
-      row['x' + p.k] = decodePsa(p[profile()], seen[did]);
-      row['r' + did] = seen[did] ? seen[did].map(hex2).join('') : '';
+    const pre = ek === 'ENG' ? '' : ek + '_';
+    for (const p of list) {
+      const def = defOf(p), did = def[0], key = pre + did;
+      if (!(key in seen)) seen[key] = toBytes(await send('22' + did, 1500));
+      row['x' + p.k] = decodePsa(def, seen[key]);
+      row['r' + key] = seen[key] ? seen[key].map(hex2).join('') : '';
     }
   }
   if (DIDS.length) {
@@ -712,7 +742,7 @@ async function startLogging() {
   if (rows.length && !csvSaved && !confirm('The previous log (' + rows.length + ' rows) has not been downloaded. Start a new log anyway?')) return;
   csvSaved = false; dpfReset();
   rows = []; logCols = columns(); t0 = Date.now(); pendingMarker = ''; mic.startedAt = 0;
-  logging = true; sessionOpenedAt = 0;
+  logging = true; sessionOpenedAt = {};
   $('btnLog').textContent = 'Stop logging'; $('btnLog').className = 'red';
   $('btnCsv').disabled = true;
   keepAwake();
@@ -796,23 +826,74 @@ $('btnAudio').onclick = () => {
 
 // ---------- scanner ----------
 let scanning = false;
+const scanEcu = () => $('scanEcu').value || 'ENG';
+function renderScanEcu() {
+  const cur = scanEcu();
+  $('scanEcu').innerHTML = Object.entries(ECUS).map(([k, e]) => `<option value="${k}">${e.name} (${e.tx} → ${e.rx})</option>`).join('');
+  $('scanEcu').value = cur in ECUS ? cur : 'ENG';
+}
+$('scanEcu').onchange = () => renderQueue();
+const fkey = did => (scanEcu() === 'ENG' ? '' : scanEcu() + ':') + did;   // found-list key, engine codes unprefixed
+
+// ---------- computer finder: 3E00 to every likely address, any 6xx/7xx reply is shown ----------
+let ECU_FOUND = [];
+async function findEcus() {
+  if (logging || scanning) { alert('Stop logging / scanning first.'); return; }
+  scanning = true; $('btnFindEcus').disabled = true;
+  const cands = [...rng('06A0', '06FF'), ...rng('0730', '078F'), ...rng('07B0', '07BF'), ...rng('07E0', '07E7')].map(x => x.slice(1));
+  ECU_FOUND = [];
+  await send('ATAR'); await send('ATCF600'); await send('ATCM600'); await send('ATH1'); await send('ATST19'); await send('ATFCSM0');
+  curHeader = 'MANUAL';
+  let i = 0;
+  for (const tx of cands) {
+    if (!connected || !scanning) break;
+    await send('ATSH' + tx);
+    const r = await send('3E00', 800);
+    r.split('\n').forEach(l => {
+      const m = l.replace(/\s/g, '').toUpperCase().match(/^([67][0-9A-F]{2})((?:0[1-7])?(7E00|7F3E..).*)$/);
+      if (m && !ECU_FOUND.some(f => f.tx === tx && f.rx === m[1])) ECU_FOUND.push({ tx, rx: m[1], reply: m[2] });
+    });
+    if (++i % 8 === 0) $('ecuInfo').textContent = `Checking ${tx} … ${Math.round(100 * i / cands.length)}% · ${ECU_FOUND.length} answered`;
+  }
+  await send('ATH0'); await send('ATAR'); await send('ATST32');
+  curHeader = ''; scanning = false; $('btnFindEcus').disabled = !connected;
+  $('ecuInfo').textContent = `${ECU_FOUND.length} computers answered. Known: 6A8 engine. Use the buttons to set which one is the gearbox or suspension if the app's guess doesn't answer.`;
+  termLog('Computers found: ' + ECU_FOUND.map(f => f.tx + '→' + f.rx).join(', '), true);
+  renderEcuFound();
+  download('ds7_computers_' + stamp() + '.csv', new Blob(['request_id,reply_id,reply\n' + ECU_FOUND.map(f => `${f.tx},${f.rx},${f.reply}`).join('\n') + '\n'], { type: 'text/csv' }));
+}
+function renderEcuFound() {
+  $('ecuRows').innerHTML = '';
+  ECU_FOUND.forEach(f => {
+    const tr = document.createElement('tr');
+    const known = Object.entries(ECUS).find(([k, e]) => e.tx === f.tx);
+    tr.innerHTML = `<td>${f.tx} → ${f.rx}</td><td class="small">${known ? known[1].name : ''}</td><td><button data-k="BVA">Gearbox</button> <button data-k="SUSP">Suspension</button> <button data-k="CAM">Camera</button></td>`;
+    tr.querySelectorAll('button').forEach(b => b.onclick = () => {
+      Object.assign(ECUS[b.dataset.k], { tx: f.tx, rx: f.rx }); saveEcus(); curHeader = '';
+      renderEcuFound(); renderScanEcu(); renderPsa();
+    });
+    $('ecuRows').appendChild(tr);
+  });
+}
+$('btnFindEcus').onclick = findEcus;
 function renderFound() {
   const tb = $('foundRows'); tb.innerHTML = '';
   Object.keys(FOUND).sort().forEach(did => {
     const f = FOUND[did];
     const tr = document.createElement('tr');
     const changed = f.prev && f.prev !== f.hex;
-    tr.innerHTML = `<td>${did}</td><td class="${changed ? 'chg' : ''}">${f.hex}</td><td>${f.prev || ''}</td><td><button>Log</button></td>`;
-    tr.querySelector('button').onclick = () => { addDid(did); tr.querySelector('button').textContent = 'Added'; };
+    tr.innerHTML = `<td>${did}</td><td class="${changed ? 'chg' : ''}">${f.hex}</td><td>${f.prev || ''}</td><td>${did.includes(':') ? '' : '<button>Log</button>'}</td>`;
+    const lb = tr.querySelector('button'); if (lb) lb.onclick = () => { addDid(did); lb.textContent = 'Added'; };
     tb.appendChild(tr);
   });
   localStorage.setItem('ds7found', JSON.stringify(FOUND));
 }
-// Codes DiagBox lists for the Delphi DCM7.1 (read service), used for the quick "all known codes" scan
+// Codes DiagBox lists for the Delphi DCM7.1 (read service), used for the quick "all known codes" scan (engine)
 const DIAGBOX_DIDS = '2101 2103 2281 2282 2301 2305 2306 2309 230E 230F 231D 232A 232B 232C 2331 2349 2365 238C 238F 2394 23B6 23B7 D400 D402 D403 D404 D405 D406 D407 D408 D409 D40A D40D D40E D411 D412 D414 D415 D416 D417 D418 D41A D41B D41C D41E D41F D421 D422 D423 D424 D425 D426 D429 D42A D42D D42E D42F D435 D438 D43B D43C D43D D43E D43F D440 D445 D446 D447 D460 D461 D462 D463 D464 D465 D466 D467 D468 D469 D472 D474 D475 D476 D477 D478 D47B D47D D486 D487 D488 D489 D48A D48C D48E D491 D492 D496 D497 D498 D49A D49C D4A0 D4A4 D4A5 D4AA D4AD D4AF D4B0 D4B9 D4BA D4C0 D4C2 D4C3 D4CA D4D2 D4D9 D4E7 D4EA D4EB D4EF D507 D508 D509 D50A D50B D50C D50D D50E D50F D510 D511 D512 D513 D514 D515 D516 D517 D518 D519 D51E D51F D520 D521 D522 D523 D524 D525 D526 D527 D528 D529 D52C D52D D52E D52F D530 D531 D532 D533 D534 D535 D536 D537 D538 D53A D53B D53C D53D D53E D53F D540 D541 D542 D543 D544 D545 D546 D547 D548 D549 D54A D54B D54C D54D D54E D550 D551 D552 D553 D554 D555 D556 D557 D558 D559 D55B D55C D55D D55F D561 D562 D563 D564 D565 D566 D567 D568 D569 D56A D56B D56C D56D D56E D56F D570 D571 D572 D573 D574 D575 D577 D578 D579 D57A D57B D57C D57F D580 D58A D58B D58C D58D D59B D59D D59E D59F D5A0 D5AC D5AD D601 D602 D700 D703 D704 D705 D706 D707 D708 D709 D70A D70B D70C D70D D70E D711 D712 D713 D714 D715 D716 D717 D718 D719 D71A D71B D71E D71F D720 D721 D722 D723 D724 D725 D726 D729 D72B D72C D730 D731 D732 D733 D734 D735 D73B D741 D742 D747 D748 D749 D74B D74C D74F D755 D758 D759 D75B D75D D767 D76F D787 D788 D789 D78A DADC DADD DB76 DC02 E000 E001 E003 E005 E006 E00B E00C E00D E00E E00F E010 E011 E012 E013 E014 E016 E017 E019 E01A E01D E01E E01F E020 E021 E022 E023 E024 E025 E026 E027 E028 E029 E02A E02B E02C E02D E02E E02F E030 E031 E032 E033 E034 E035 E036 E037 E038 E039 E03A E03C E03E E03F E043 E044 E045 E046 E047 E048 E049 E04A E04D E054 E055 E056 E071 E075 E077 E078 E081 E087 E088 E090 E500 E501 E502 F190 F196 FD02 FE00 FE01 FE02'.split(' ');
+const KNOWN_DIDS = { ENG: DIAGBOX_DIDS, BVA: [], SUSP: [], CAM: [] };   // gearbox / suspension lists filled from DiagBox below
 const rng = (a, b) => { const o = []; for (let d = parseInt(a, 16); d <= parseInt(b, 16); d++) o.push(hex4(d)); return o; };
 const QUEUE = [
-  { id: 'known', name: 'All codes DiagBox knows for DCM7.1', dids: () => DIAGBOX_DIDS, on: true },
+  { id: 'known', name: 'All codes DiagBox knows for this computer', dids: () => KNOWN_DIDS[scanEcu()] || [], on: true },
   { id: 'd4', name: 'D400–D4FF', dids: () => rng('D400', 'D4FF'), on: false },
   { id: 'd5', name: 'D500–D5FF', dids: () => rng('D500', 'D5FF'), on: false },
   { id: 'd6', name: 'D600–D6FF', dids: () => rng('D600', 'D6FF'), on: false },
@@ -840,7 +921,8 @@ async function scanDids(list, q) {
     const by = toBytes(await send('22' + did, 1500));
     if (by && by[0] === 0x62 && by[1] === (d >> 8) && by[2] === (d & 255)) {
       const hex = by.slice(3).map(hex2).join(' ');
-      FOUND[did] = { hex, prev: FOUND[did]?.hex && FOUND[did].hex !== hex ? FOUND[did].hex : (FOUND[did]?.prev || '') };
+      const fk = fkey(did);
+      FOUND[fk] = { hex, prev: FOUND[fk]?.hex && FOUND[fk].hex !== hex ? FOUND[fk].hex : (FOUND[fk]?.prev || '') };
       hits++;
     }
     i++;
@@ -859,7 +941,7 @@ async function scan() {
   if (!jobs.length) { alert('Tick at least one range.'); return; }
   scanning = true; $('btnStopScan').disabled = false; $('btnScan').disabled = true;
   jobs.forEach(q => setQSt(q, 'waiting'));
-  await setHeader('PSA'); sessionOpenedAt = 0;
+  await setHeader(scanEcu()); sessionOpenedAt = {};
   await send('ATST19'); // ~100 ms reply timeout to speed up scanning
   let done = 0;
   for (const q of jobs) {
@@ -877,15 +959,18 @@ async function scan() {
 }
 async function reread() {
   if (logging) { alert('Stop logging first.'); return; }
-  await setHeader('PSA'); sessionOpenedAt = 0;
+  await setHeader(scanEcu()); sessionOpenedAt = {};
   let changed = 0;
-  for (const did of Object.keys(FOUND).sort()) {
+  for (const fk of Object.keys(FOUND).sort()) {
+    const parts = fk.split(':'), did = parts.pop(), ek = parts[0] || 'ENG';
+    if (!ECUS[ek]) continue;
+    await setHeader(ek);
     await ensureSession();
     const by = toBytes(await send('22' + did, 1500));
     if (by && by[0] === 0x62) {
       const hex = by.slice(3).map(hex2).join(' ');
-      if (hex !== FOUND[did].hex) { FOUND[did].prev = FOUND[did].hex; FOUND[did].hex = hex; changed++; }
-      else FOUND[did].prev = '';
+      if (hex !== FOUND[fk].hex) { FOUND[fk].prev = FOUND[fk].hex; FOUND[fk].hex = hex; changed++; }
+      else FOUND[fk].prev = '';
     }
     $('scanInfo').textContent = `Re-reading ${did} … ${changed} changed`;
   }
@@ -917,7 +1002,7 @@ $('cmd').addEventListener('keydown', e => { if (e.key === 'Enter') $('btnSend').
 $('btnTermClear').onclick = () => $("termOut").textContent = '';
 
 // ---------- start ----------
-renderQueue(); renderPresets(); renderPids(); renderPsa(); renderDids(); renderFound(); renderVals(); checkRecover();
+renderScanEcu(); renderQueue(); renderPresets(); renderPids(); renderPsa(); renderDids(); renderFound(); renderVals(); checkRecover();
 if (!navigator.bluetooth) setStatus('No Web Bluetooth here — use Chrome on Android/Windows');
 </script>
 </body>
