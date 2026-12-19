@@ -38,7 +38,7 @@
 </head>
 <body>
 <header>
-  <b>DS7 Logger</b> <span class="small">v19.12 17:15</span>
+  <b>DS7 Logger</b> <span class="small">v19.12 17:10</span>
   <span class="st" id="status">Not connected</span>
   <button class="pri" id="btnConnect">Connect</button>
 </header>
@@ -1312,8 +1312,24 @@ function batShow() {
       (v >= 13.6 && v <= 15 ? verdict(2, 'Alternator charging') : v > 15 ? verdict(0, 'Over-charging') : verdict(1, 'Low charging voltage (the smart alternator may be saving fuel; repeat after a minute)')) +
       (b.chg.i > 20 ? ' <span class="small">Large charge current = battery was quite empty.</span>' : ''));
   }
-  $('batOut').innerHTML = L.map(x => `<div style="margin:6px 0">${x}</div>`).join('');
+  $('batOut').innerHTML = batOverall() + L.map(x => `<div style="margin:6px 0">${x}</div>`).join('');
   $('batHist').innerHTML = BATHIST.length ? 'Earlier tests: ' + BATHIST.slice(-6).map(h => `${h.date}: rest ${h.rest ?? '–'} V, crank ${h.crank ?? '–'} V, SoC ${h.soc ?? '–'}%`).join(' · ') : '';
+}
+// One overall answer from the steps done so far
+function batOverall() {
+  const b = BAT; if (!b.rest && !b.crank && !b.chg) return '';
+  const r = b.rest?.v, c = b.crank?.min, ch = b.chg?.v;
+  let lvl, txt;
+  if (ch !== undefined && ch !== '' && (ch > 15 || ch < 13.2)) { lvl = 0; txt = 'FAIL: charging problem. The alternator is not charging the battery properly.'; }
+  else if (c !== undefined && c < 9.6 && r !== undefined && r < 12.2) { lvl = 0; txt = 'FAIL: battery flat or weak. Charge it fully (long drive or charger), then repeat the test. Still weak after that = replace (warranty).'; }
+  else if (c !== undefined && c < 9.6) { lvl = 0; txt = 'FAIL: battery weak. It is charged but sags too much when starting. Have it load-tested and claim warranty.'; }
+  else if (r !== undefined && r < 12.2) { lvl = 1; txt = 'WARNING: battery undercharged. It starts the car fine, but needs a long drive or a full charge.'; }
+  else if ((c !== undefined && c < 10) || (r !== undefined && r < 12.45)) { lvl = 1; txt = 'WARNING: battery OK but not strong. Retest after a long drive; keep an eye on it.'; }
+  else { lvl = 2; txt = 'PASS: battery is healthy.'; }
+  const missing = [!b.rest && '1', !b.crank && '2', !b.chg && '3'].filter(Boolean);
+  const bg = ['#fde7e9', '#fff3e0', '#e6f4ea'][lvl], fg = ['#b00020', '#7a4100', '#1b7a2e'][lvl];
+  return `<div style="padding:10px;border-radius:8px;background:${bg};color:${fg};font-weight:bold;font-size:17px;margin:8px 0">${txt}` +
+    (missing.length ? `<div class="small" style="font-weight:normal">Based on step ${[1, 2, 3].filter(n => !missing.includes(String(n))).join(' + ')} only. Do step ${missing.join(' and ')} for the full answer.</div>` : '') + '</div>';
 }
 function batSave() {
   const b = BAT, d = new Date();
