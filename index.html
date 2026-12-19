@@ -38,7 +38,7 @@
 </head>
 <body>
 <header>
-  <b>DS7 Logger</b> <span class="small">v19.12 15:35</span>
+  <b>DS7 Logger</b> <span class="small">v19.12 15:45</span>
   <span class="st" id="status">Not connected</span>
   <button class="pri" id="btnConnect">Connect</button>
 </header>
@@ -365,13 +365,16 @@ const ECUS = {
   ENG:  { name: 'Engine', tx: '6A8', rx: '688' },
   BVA:  { name: 'Gearbox (EAT8)', tx: '6A9', rx: '689' },
   SUSP: { name: 'Active Scan suspension', tx: '6B0', rx: '690' },
-  BSI:  { name: 'Body computer (BSI): battery, heated seats', tx: '752', rx: '652' },
   ABS:  { name: 'ABS / ESP', tx: '6AD', rx: '68D' },
-  DAE:  { name: 'Power steering', tx: '6B5', rx: '695' },
-  RBG:  { name: 'Airbags', tx: '744', rx: '644' },
-  CMB:  { name: 'Instrument cluster', tx: '75F', rx: '65F' },
-  CLIM: { name: 'Climate control', tx: '76D', rx: '66D' },
+  LIGHT: { name: 'Headlights (levelling / adaptive LED)', tx: '6B7', rx: '697' },
   CAM:  { name: 'Front camera (road scan)', tx: '74A', rx: '64A' },
+  // Body-side computers sit on the PSA diagnostic CAN, OBD pins 3 + 8 (AEE2010). A normal ELM adapter only
+  // talks on pins 6 + 14, so these need a pin 3/8 -> 6/14 switch cable. Confirmed 19 Dec: none answer without it.
+  BSI:  { name: 'Body computer (BSI): battery, heated seats', tx: '752', rx: '652', pins38: true },
+  DAE:  { name: 'Power steering', tx: '6B5', rx: '695', pins38: true },
+  RBG:  { name: 'Airbags', tx: '744', rx: '644', pins38: true },
+  CMB:  { name: 'Instrument cluster', tx: '75F', rx: '65F', pins38: true },
+  CLIM: { name: 'Climate control', tx: '76D', rx: '66D', pins38: true },
 };
 try { const a = JSON.parse(localStorage.getItem('ds7ecus') || '{}'); Object.keys(a).forEach(k => { if (ECUS[k] && k !== 'ENG') Object.assign(ECUS[k], a[k]); }); } catch (e) {}
 const saveEcus = () => localStorage.setItem('ds7ecus', JSON.stringify(Object.fromEntries(Object.entries(ECUS).map(([k, e]) => [k, { tx: e.tx, rx: e.rx }]))));
@@ -1161,7 +1164,7 @@ function renderMods() {
   Object.entries(ECUS).forEach(([k, e]) => {
     const n = PSA.filter(p => ecuOf(p) === k && defOf(p)).length;
     const c = document.createElement('div'); c.className = 'card';
-    c.innerHTML = `<h3>${e.name} <span class="small">${e.tx} → ${e.rx}</span></h3>
+    c.innerHTML = `<h3>${e.name} <span class="small">${e.tx} → ${e.rx}</span></h3>${e.pins38 ? '<div class="small" style="color:#7a4100">Needs the OBD pin 3/8 switch cable (body diagnostic bus). Without it this computer won\'t answer.</div>' : ''}
       <div class="row"><button data-a="f">Read fault codes</button><button data-a="clr" style="color:#b00020">Clear fault codes</button>${n ? `<button data-a="v">Read all ${n} values now</button>` : ''}<button data-a="id">Read identity</button></div>
       <div id="mf_${k}">${faultHtml(FAULTS[k])}</div><div id="mv_${k}"></div>`;
     c.querySelectorAll('button').forEach(b => { b.disabled = !connected; b.onclick = () => modAction(k, b.dataset.a); });
