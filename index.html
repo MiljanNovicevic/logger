@@ -38,7 +38,7 @@
 </head>
 <body>
 <header>
-  <b>DS7 Logger</b> <span class="small">v19.12 15:55</span>
+  <b>DS7 Logger</b> <span class="small">v19.12 16:05</span>
   <span class="st" id="status">Not connected</span>
   <button class="pri" id="btnConnect">Connect</button>
 </header>
@@ -492,16 +492,16 @@ const PSA = [
   // ----- gearbox EAT8 (DiagBox BVA_AXN8, X74) -----
   { k: 'bvat',  ecu: 'BVA', name: 'Gearbox oil temperature', unit: '°C', on: false, any: ['D550', 4, 1, 0, 1, -40] },
   { k: 'gear',  ecu: 'BVA', name: 'Gear engaged', unit: '', on: false, any: ['D501', 4, 1, 0, 1, 0], map: { 0: 'none', 1: '1st', 2: '2nd', 3: '3rd', 4: '4th', 5: '5th', 6: '6th', 7: '7th', 8: '8th', 9: 'R', 10: 'R', 11: 'uncertain', 12: 'N', 13: 'N', 14: 'N', 15: 'N', 16: 'N', 17: 'N', 18: 'N', 19: 'N' } },
-  { k: 'lever', ecu: 'BVA', name: 'Selector position', unit: '', on: false, any: ['D500', 4, 1, 0, 1, 0, 0x0F], map: { 0: 'undefined', 1: 'P', 2: 'R', 3: 'N', 4: 'D', 5: 'R', 6: 'Low', 7: 'error', 8: 'between' } },
+  { k: 'lever', ecu: 'BVA', name: 'Selector position', unit: '', on: false, any: ['D500', 4, 1, 0, 1, 0, 0x0F], map: { 0: 'P', 1: 'R', 2: 'N', 3: 'D' }, note: 'coding checked against a real drive 19 Dec (P/R/D seen; N assumed 2)' },
   { k: 'shift', ecu: 'BVA', name: 'Shift in progress (1 = yes)', unit: '', on: false, any: ['D516', 4, 1, 0, 1, 0, 0x01] },
-  { k: 'tcc',   ecu: 'BVA', name: 'Torque converter lock-up', unit: '', on: false, any: ['D504', 4, 1, 0, 1, 0, 0x03], map: { 0: 'open', 1: 'locked', 2: 'locked', 3: 'n/a' } },
+  { k: 'tcc',   ecu: 'BVA', name: 'Torque converter lock-up', unit: '', on: false, any: ['D504', 4, 1, 0, 1, 0, 0x03], map: { 0: 'open', 1: 'slip-controlled', 2: 'locked', 3: 'n/a' } },
   { k: 'nmot',  ecu: 'BVA', name: 'Engine speed (gearbox view)', unit: 'rpm', on: false, any: ['D553', 4, 2, 0, 0.125, 0] },
   { k: 'nin',   ecu: 'BVA', name: 'Gearbox input speed (turbine)', unit: 'rpm', on: false, any: ['D650', 4, 2, 0, 2, 0] },
   { k: 'nout',  ecu: 'BVA', name: 'Gearbox output speed', unit: 'rpm', on: false, any: ['D652', 4, 2, 0, 1, 0] },
   { k: 'slip',  ecu: 'BVA', name: 'Converter slip measured', unit: 'rpm', on: false, any: ['D654', 4, 1, 0, 64, -8128], note: 'coarse (64 rpm steps); compare engine speed − input speed' },
-  { k: 'tqr',   ecu: 'BVA', name: 'Engine torque actual', unit: '%', on: false, any: ['D554', 4, 1, 0, 2, -100] },
-  { k: 'tqd',   ecu: 'BVA', name: 'Torque asked by driver', unit: '%', on: false, any: ['D507', 4, 1, 0, 2, -100] },
-  { k: 'tqb',   ecu: 'BVA', name: 'Torque asked by gearbox (shift)', unit: '%', on: false, any: ['D508', 4, 1, 0, 2, -100] },
+  { k: 'tqr',   ecu: 'BVA', name: 'Engine torque actual', unit: 'Nm', on: false, any: ['D554', 4, 1, 0, 2, -100] },
+  { k: 'tqd',   ecu: 'BVA', name: 'Torque asked by driver', unit: 'Nm', on: false, any: ['D507', 4, 1, 0, 2, -100] },
+  { k: 'tqb',   ecu: 'BVA', name: 'Torque limit asked by gearbox (shift)', unit: 'Nm', on: false, any: ['D508', 4, 1, 0, 2, -100], map: { 408: 'none', 410: 'n/a' } },
   { k: 'bvped', ecu: 'BVA', name: 'Accelerator pedal (gearbox view)', unit: '%', on: false, any: ['D505', 4, 1, 0, 0.5, 0] },
   { k: 'slt',   ecu: 'BVA', name: 'Line pressure solenoid SLT: command', unit: 'mA', on: false, any: ['D606', 4, 1, 0, 10, 0] },
   { k: 'sltm',  ecu: 'BVA', name: 'Line pressure solenoid SLT: measured', unit: 'mA', on: false, any: ['D607', 4, 1, 0, 10, 0] },
