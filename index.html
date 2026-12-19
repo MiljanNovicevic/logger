@@ -38,7 +38,7 @@
 </head>
 <body>
 <header>
-  <b>DS7 Logger</b> <span class="small">v19.12 15:25</span>
+  <b>DS7 Logger</b> <span class="small">v19.12 15:35</span>
   <span class="st" id="status">Not connected</span>
   <button class="pri" id="btnConnect">Connect</button>
 </header>
@@ -1162,7 +1162,7 @@ function renderMods() {
     const n = PSA.filter(p => ecuOf(p) === k && defOf(p)).length;
     const c = document.createElement('div'); c.className = 'card';
     c.innerHTML = `<h3>${e.name} <span class="small">${e.tx} → ${e.rx}</span></h3>
-      <div class="row"><button data-a="f">Read fault codes</button>${n ? `<button data-a="v">Read all ${n} values now</button>` : ''}<button data-a="id">Read identity</button></div>
+      <div class="row"><button data-a="f">Read fault codes</button><button data-a="clr" style="color:#b00020">Clear fault codes</button>${n ? `<button data-a="v">Read all ${n} values now</button>` : ''}<button data-a="id">Read identity</button></div>
       <div id="mf_${k}">${faultHtml(FAULTS[k])}</div><div id="mv_${k}"></div>`;
     c.querySelectorAll('button').forEach(b => { b.disabled = !connected; b.onclick = () => modAction(k, b.dataset.a); });
     box.appendChild(c);
@@ -1171,6 +1171,7 @@ function renderMods() {
 }
 async function modAction(k, a) {
   if (modBusy()) { alert('Stop logging / scanning first.'); return; }
+  if (a === 'clr') return clearFaults(k);
   const out = a === 'f' ? $('mf_' + k) : $('mv_' + k);
   out.innerHTML = '<div class="small">Reading…</div>';
   try {
@@ -1198,6 +1199,35 @@ async function modAction(k, a) {
       out.innerHTML += `<div class="small">Read at ${new Date().toLocaleTimeString()}. "–" = this computer did not answer that code.</div>`;
     }
   } catch (e) { out.innerHTML = '<div class="small">Error: ' + e.message + '</div>'; }
+}
+// The only write the app does: UDS 14 FF FF FF (clear all fault codes) on ONE computer, after a confirm.
+// The codes are read and saved to Downloads first, then read again afterwards to show what came back.
+async function clearFaults(k) {
+  const e = ECUS[k], out = $('mf_' + k);
+  out.innerHTML = '<div class="small">Reading codes before clearing…</div>';
+  const before = Object.assign(await readFaults(k), { at: new Date().toLocaleTimeString() });
+  FAULTS[k] = before; out.innerHTML = faultHtml(before);
+  if (before.err) { alert(e.name + ': ' + before.err + '. Nothing was cleared.'); return; }
+  const list = before.list.map(d => d.code + (d.now ? ' (present now)' : '')).join('\n') || 'no real faults stored';
+  const warn = k === 'ENG' ? '\n\nEngine: clearing also resets all emission self-tests (readiness) and learned fault counters. Only do it if you need to.' : '';
+  if (!confirm(`Clear fault codes in ${e.name}?\n\nNow stored:\n${list}${warn}\n\nThe list is saved to Downloads first. Ignition on, engine off is best.`)) return;
+  let csv = 'computer,request_id,code,state,status_byte,read_at\n';
+  before.list.forEach(d => csv += `${csvCell(e.name)},${e.tx},${d.code},${d.now ? 'present now' : (d.stored ? 'stored' : 'pending')},${d.status},${before.at}\n`);
+  download('ds7_faults_before_clear_' + k + '_' + stamp() + '.csv', new Blob([csv], { type: 'text/csv' }));
+  scanning = true;
+  try {
+    await setHeader(k);
+    const r = toBytes(await send('14FFFFFF', 6000));
+    let msg;
+    if (r && r[0] === 0x54) msg = 'Cleared ✓';
+    else if (r && r[0] === 0x7F) msg = 'The computer refused (code ' + hex2(r[2] || 0) + '). Nothing was cleared.';
+    else msg = 'No clear confirmation from the computer.';
+    termLog(e.name + ' clear 14FFFFFF → ' + (r ? r.map(hex2).join(' ') : 'no answer'), true);
+    await sleep(1500);
+    FAULTS[k] = Object.assign(await readFaults(k), { at: new Date().toLocaleTimeString() });
+    out.innerHTML = `<div class="small"><b>${msg}</b> Read again after clearing:</div>` + faultHtml(FAULTS[k]) +
+      (FAULTS[k].list && FAULTS[k].list.some(d => d.now) ? '<div class="small" style="color:#b00020">A code that comes straight back is a live fault.</div>' : '');
+  } finally { scanning = false; }
 }
 $('btnAllFaults').onclick = async () => {
   if (modBusy()) { alert('Stop logging / scanning first.'); return; }
