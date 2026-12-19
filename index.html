@@ -38,7 +38,7 @@
 </head>
 <body>
 <header>
-  <b>DS7 Logger</b> <span class="small">v19.12 15:15</span>
+  <b>DS7 Logger</b> <span class="small">v19.12 15:25</span>
   <span class="st" id="status">Not connected</span>
   <button class="pri" id="btnConnect">Connect</button>
 </header>
@@ -1127,28 +1127,33 @@ function dtcCode(b0, b1, b2) {
   const L = 'PCBU'[b0 >> 6];
   return L + ((b0 >> 4) & 3) + (b0 & 15).toString(16).toUpperCase() + hex2(b1) + ' ' + hex2(b2);   // e.g. B1234 + failure-type byte
 }
+// Status byte bits (ISO 14229): 01 failing now, 04 pending, 08 confirmed/stored, 20 failed since last clear,
+// 40 / 10 test not completed yet (normal, NOT a fault), 80 warning lamp requested.
+// Fault reading stays in the default session (no 10 03 / 10 C0), so no computer is pushed into a mode that lights the dash.
 async function readFaults(k) {
-  await setHeader(k); await ensureSession();
+  await setHeader(k);
   let b = toBytes(await send('1902FF', 4000));
   if (!b || b[0] !== 0x59) { const b2 = toBytes(await send('19020F', 4000)); if (b2 && b2[0] === 0x59) b = b2; }
   if (!b) return { err: 'no answer (computer absent or asleep)' };
   if (b[0] === 0x7F) return { err: 'refused (code ' + hex2(b[2] || 0) + ')' };
   if (b[0] !== 0x59) return { err: 'unexpected reply ' + b.map(hex2).join(' ') };
-  const list = [];
+  const list = [], seen = new Set(); let notRun = 0;
   for (let i = 3; i + 3 < b.length; i += 4) {
-    const st = b[i + 3];
-    if (!st) continue;
-    list.push({ code: dtcCode(b[i], b[i + 1], b[i + 2]), status: hex2(st), now: !!(st & 1), stored: !!(st & 8) });
+    const st = b[i + 3], code = dtcCode(b[i], b[i + 1], b[i + 2]);
+    if (!(st & 0x2D)) { if (st) notRun++; continue; }      // only "test not completed" bits: not a fault
+    if (seen.has(code + st)) continue; seen.add(code + st);
+    list.push({ code, status: hex2(st), now: !!(st & 1), stored: !!(st & 8), pending: !!(st & 4), lamp: !!(st & 0x80) });
   }
-  return { list };
+  return { list, notRun };
 }
 function faultHtml(f) {
   if (!f) return '';
   if (f.err) return `<div class="small">Faults: ${f.err}</div>`;
-  if (!f.list.length) return `<div class="small" style="color:#1b7a2e">No fault codes ✓ <span class="small">(${f.at})</span></div>`;
+  const nr = f.notRun ? ` <span class="small">(${f.notRun} self-tests not run yet since the last clear, normal)</span>` : '';
+  if (!f.list.length) return `<div class="small" style="color:#1b7a2e">No fault codes ✓ <span class="small">(${f.at})</span>${nr}</div>`;
   return `<table><tr><th>Code</th><th>State</th><th>Status byte</th></tr>` + f.list.map(d =>
-    `<tr><td><b>${d.code}</b></td><td>${d.now ? '<span style="color:#b00020">present now</span>' : 'stored (intermittent / past)'}${d.stored ? ', confirmed' : ''}</td><td class="small">${d.status}</td></tr>`).join('') +
-    `</table><div class="small">${f.at}. Search the code with "DS7" or "PSA" to see what it means, or ask me.</div>`;
+    `<tr><td><b>${d.code}</b></td><td>${d.now ? '<span style="color:#b00020">present now</span>' : (d.stored ? 'stored (past / intermittent)' : (d.pending ? 'pending (seen once)' : 'failed since last clear'))}${d.lamp ? ', <b>warning lamp on</b>' : ''}</td><td class="small">${d.status}</td></tr>`).join('') +
+    `</table><div class="small">${f.at}.${nr} Search the code with "DS7" or "PSA" to see what it means, or ask me.</div>`;
 }
 function renderMods() {
   const box = $('modCards'); if (!box) return;
@@ -1215,8 +1220,8 @@ $('btnFaultCsv').onclick = () => {
   Object.entries(FAULTS).forEach(([k, f]) => {
     const e = ECUS[k] || { name: k, tx: '' };
     if (f.err) out += `${csvCell(e.name)},${e.tx},,${csvCell(f.err)},,${f.at}\n`;
-    else if (!f.list.length) out += `${csvCell(e.name)},${e.tx},,no faults,,${f.at}\n`;
-    else f.list.forEach(d => out += `${csvCell(e.name)},${e.tx},${d.code},${d.now ? 'present now' : 'stored'}${d.stored ? ' confirmed' : ''},${d.status},${f.at}\n`);
+    else if (!f.list.length) out += `${csvCell(e.name)},${e.tx},,no faults (${f.notRun || 0} tests not run yet),,${f.at}\n`;
+    else f.list.forEach(d => out += `${csvCell(e.name)},${e.tx},${d.code},${d.now ? 'present now' : (d.stored ? 'stored' : (d.pending ? 'pending' : 'failed since clear'))}${d.lamp ? ' + warning lamp' : ''},${d.status},${f.at}\n`);
   });
   download('ds7_faults_' + stamp() + '.csv', new Blob([out], { type: 'text/csv' }));
 };
