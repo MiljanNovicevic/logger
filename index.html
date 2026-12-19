@@ -38,19 +38,24 @@
 </head>
 <body>
 <header>
-  <b>DS7 Logger</b> <span class="small">v18.12 17:30</span>
+  <b>DS7 Logger</b> <span class="small">v19.12 15:15</span>
   <span class="st" id="status">Not connected</span>
   <button class="pri" id="btnConnect">Connect</button>
 </header>
 <nav>
   <button data-tab="live" class="sel">Live / Log</button>
   <button data-tab="setup">What to log</button>
+  <button data-tab="mods">Modules &amp; faults</button>
   <button data-tab="scan">PSA scanner</button>
   <button data-tab="term">Terminal</button>
 </nav>
 
 <!-- LIVE / LOG -->
 <section id="live" class="on">
+  <div class="card">
+    <div id="livePreset" style="padding:8px;border-radius:8px;background:#e8f0fe;color:#123a7a;font-weight:bold"></div>
+    <div class="row" id="livePresetBtns" style="margin-top:6px"></div>
+  </div>
   <div class="card">
     <div class="row">
       <button class="pri" id="btnLog" disabled>Start logging</button>
@@ -163,6 +168,17 @@
   </table>
 </section>
 
+<!-- MODULES -->
+<section id="mods">
+  <div class="card">
+    <h3>Fault codes from all computers</h3>
+    <div class="small">Reads stored and current fault codes (read-only, nothing is cleared). Ignition on. Computers found with "Find computers" on the scanner tab are included too.</div>
+    <div class="row"><button class="pri" id="btnAllFaults" disabled>Read all fault codes</button><button id="btnFaultCsv">Download fault list</button></div>
+    <div class="small" id="faultInfo"></div>
+  </div>
+  <div id="modCards"></div>
+</section>
+
 <!-- TERMINAL -->
 <section id="term">
   <div class="row">
@@ -269,7 +285,7 @@ async function connect() {
     await initElm();
     setStatus('Connected: ' + (device.name || 'adapter'));
     $('btnConnect').textContent = 'Disconnect';
-    ['btnLog', 'btnScan', 'btnSend', 'btnReread', 'btnFindEcus'].forEach(id => $(id).disabled = false);
+    ['btnLog', 'btnScan', 'btnSend', 'btnReread', 'btnFindEcus'].forEach(id => $(id).disabled = false); renderMods();
   } catch (e) {
     setStatus('Not connected');
     termLog('ERROR ' + e.message, true);
@@ -279,7 +295,7 @@ async function connect() {
 function onDisconnect() {
   connected = false; setStatus('Disconnected'); releaseAwake();
   $('btnConnect').textContent = 'Connect';
-  ['btnScan', 'btnSend', 'btnReread', 'btnFindEcus'].forEach(id => $(id).disabled = true);
+  ['btnScan', 'btnSend', 'btnReread', 'btnFindEcus'].forEach(id => $(id).disabled = true); renderMods();
   if (logging) termLog('Connection lost while logging — reconnect and start again; existing rows are kept.', true);
   stopLogging();
 }
@@ -344,11 +360,18 @@ let ecuIdent = '';
 
 // header switching between standard OBD (7E0/7E8) and PSA engine ECU (6A8/688)
 // ---------- PSA computers (CAN request / reply addresses) ----------
+// DiagBox names for the DS7 (X74): engine CMM_DCM71, gearbox BVA_AXN8, suspension CSS_UDS, body computer BSI2010_EV
 const ECUS = {
   ENG:  { name: 'Engine', tx: '6A8', rx: '688' },
-  BVA:  { name: 'Gearbox (EAT8)', tx: '6A9', rx: '689' },         // PSA family BOITEVIT (BVA_EATN8)
-  SUSP: { name: 'Active Scan suspension', tx: '6B0', rx: '690' },  // PSA family CSS / AMORT (piloted dampers)
-  CAM:  { name: 'Front camera (road scan)', tx: '6B6', rx: '696' }, // PSA family ARTIV
+  BVA:  { name: 'Gearbox (EAT8)', tx: '6A9', rx: '689' },
+  SUSP: { name: 'Active Scan suspension', tx: '6B0', rx: '690' },
+  BSI:  { name: 'Body computer (BSI): battery, heated seats', tx: '752', rx: '652' },
+  ABS:  { name: 'ABS / ESP', tx: '6AD', rx: '68D' },
+  DAE:  { name: 'Power steering', tx: '6B5', rx: '695' },
+  RBG:  { name: 'Airbags', tx: '744', rx: '644' },
+  CMB:  { name: 'Instrument cluster', tx: '75F', rx: '65F' },
+  CLIM: { name: 'Climate control', tx: '76D', rx: '66D' },
+  CAM:  { name: 'Front camera (road scan)', tx: '74A', rx: '64A' },
 };
 try { const a = JSON.parse(localStorage.getItem('ds7ecus') || '{}'); Object.keys(a).forEach(k => { if (ECUS[k] && k !== 'ENG') Object.assign(ECUS[k], a[k]); }); } catch (e) {}
 const saveEcus = () => localStorage.setItem('ds7ecus', JSON.stringify(Object.fromEntries(Object.entries(ECUS).map(([k, e]) => [k, { tx: e.tx, rx: e.rx }]))));
@@ -463,20 +486,108 @@ const PSA = [
   { k: 'batA',  name: 'Battery current', unit: 'A', on: true, DCM71: ['D497', 4, 4, 1, 1 / 1024, 0], EDC17C60: ['D497', 4, 4, 1, 1 / 1024, 0] },
   { k: 'tturb', name: 'Exhaust temp before turbine', unit: '°C', on: true, DCM71: ['D569', 4, 2, 0, 0.0625, -50], EDC17C60: ['D569', 4, 2, 0, 0.0625, -50] },
   { k: 'tcat',  name: 'Exhaust temp before catalyst', unit: '°C', on: false, DCM71: ['D52E', 4, 2, 0, 0.1, -50], EDC17C60: ['D52E', 4, 2, 0, 0.1, -50] },
+  // ----- gearbox EAT8 (DiagBox BVA_AXN8, X74) -----
+  { k: 'bvat',  ecu: 'BVA', name: 'Gearbox oil temperature', unit: '°C', on: false, any: ['D550', 4, 1, 0, 1, -40] },
+  { k: 'gear',  ecu: 'BVA', name: 'Gear engaged', unit: '', on: false, any: ['D501', 4, 1, 0, 1, 0], map: { 0: 'none', 1: '1st', 2: '2nd', 3: '3rd', 4: '4th', 5: '5th', 6: '6th', 7: '7th', 8: '8th', 9: 'R', 10: 'R', 11: 'uncertain', 12: 'N', 13: 'N', 14: 'N', 15: 'N', 16: 'N', 17: 'N', 18: 'N', 19: 'N' } },
+  { k: 'lever', ecu: 'BVA', name: 'Selector position', unit: '', on: false, any: ['D500', 4, 1, 0, 1, 0, 0x0F], map: { 0: 'undefined', 1: 'P', 2: 'R', 3: 'N', 4: 'D', 5: 'R', 6: 'Low', 7: 'error', 8: 'between' } },
+  { k: 'shift', ecu: 'BVA', name: 'Shift in progress (1 = yes)', unit: '', on: false, any: ['D516', 4, 1, 0, 1, 0, 0x01] },
+  { k: 'tcc',   ecu: 'BVA', name: 'Torque converter lock-up', unit: '', on: false, any: ['D504', 4, 1, 0, 1, 0, 0x03], map: { 0: 'open', 1: 'locked', 2: 'locked', 3: 'n/a' } },
+  { k: 'nmot',  ecu: 'BVA', name: 'Engine speed (gearbox view)', unit: 'rpm', on: false, any: ['D553', 4, 2, 0, 0.125, 0] },
+  { k: 'nin',   ecu: 'BVA', name: 'Gearbox input speed (turbine)', unit: 'rpm', on: false, any: ['D650', 4, 2, 0, 2, 0] },
+  { k: 'nout',  ecu: 'BVA', name: 'Gearbox output speed', unit: 'rpm', on: false, any: ['D652', 4, 2, 0, 1, 0] },
+  { k: 'slip',  ecu: 'BVA', name: 'Converter slip measured', unit: 'rpm', on: false, any: ['D654', 4, 1, 0, 64, -8128], note: 'coarse (64 rpm steps); compare engine speed − input speed' },
+  { k: 'tqr',   ecu: 'BVA', name: 'Engine torque actual', unit: '%', on: false, any: ['D554', 4, 1, 0, 2, -100] },
+  { k: 'tqd',   ecu: 'BVA', name: 'Torque asked by driver', unit: '%', on: false, any: ['D507', 4, 1, 0, 2, -100] },
+  { k: 'tqb',   ecu: 'BVA', name: 'Torque asked by gearbox (shift)', unit: '%', on: false, any: ['D508', 4, 1, 0, 2, -100] },
+  { k: 'bvped', ecu: 'BVA', name: 'Accelerator pedal (gearbox view)', unit: '%', on: false, any: ['D505', 4, 1, 0, 0.5, 0] },
+  { k: 'slt',   ecu: 'BVA', name: 'Line pressure solenoid SLT: command', unit: 'mA', on: false, any: ['D606', 4, 1, 0, 10, 0] },
+  { k: 'sltm',  ecu: 'BVA', name: 'Line pressure solenoid SLT: measured', unit: 'mA', on: false, any: ['D607', 4, 1, 0, 10, 0] },
+  { k: 'slu',   ecu: 'BVA', name: 'Lock-up solenoid SLU: command', unit: 'mA', on: false, any: ['D604', 4, 1, 0, 10, 0] },
+  { k: 'slum',  ecu: 'BVA', name: 'Lock-up solenoid SLU: measured', unit: 'mA', on: false, any: ['D605', 4, 1, 0, 10, 0] },
+  { k: 'slc1',  ecu: 'BVA', name: 'Clutch C1 solenoid: command', unit: 'mA', on: false, any: ['D610', 4, 1, 0, 10, 0] },
+  { k: 'slc1m', ecu: 'BVA', name: 'Clutch C1 solenoid: measured', unit: 'mA', on: false, any: ['D611', 4, 1, 0, 10, 0] },
+  { k: 'slc2',  ecu: 'BVA', name: 'Clutch C2 solenoid: command', unit: 'mA', on: false, any: ['D612', 4, 1, 0, 10, 0] },
+  { k: 'slc2m', ecu: 'BVA', name: 'Clutch C2 solenoid: measured', unit: 'mA', on: false, any: ['D613', 4, 1, 0, 10, 0] },
+  { k: 'slc3',  ecu: 'BVA', name: 'Clutch C3 solenoid: command', unit: 'mA', on: false, any: ['D614', 4, 1, 0, 10, 0] },
+  { k: 'slc3m', ecu: 'BVA', name: 'Clutch C3 solenoid: measured', unit: 'mA', on: false, any: ['D615', 4, 1, 0, 10, 0] },
+  { k: 'slb1',  ecu: 'BVA', name: 'Brake B1 solenoid: command', unit: 'mA', on: false, any: ['D608', 4, 1, 0, 10, 0] },
+  { k: 'slb1m', ecu: 'BVA', name: 'Brake B1 solenoid: measured', unit: 'mA', on: false, any: ['D609', 4, 1, 0, 10, 0] },
+  { k: 'limp',  ecu: 'BVA', name: 'Limp (emergency) mode now (1 = yes)', unit: '', on: false, any: ['D670', 4, 1, 0, 1, 0, 0x01] },
+  { k: 'limp2', ecu: 'BVA', name: 'Brief limp mode seen (1 = yes)', unit: '', on: false, any: ['D671', 4, 1, 0, 1, 0, 0x01] },
+  { k: 'bvhot', ecu: 'BVA', name: 'Gearbox overheat warning (1 = yes)', unit: '', on: false, any: ['D510', 4, 1, 0, 1, 0, 0x01] },
+  { k: 'bvlaw', ecu: 'BVA', name: 'Shift program (law) in use', unit: '', on: false, any: ['D673', 4, 1, 0, 1, 0, 0x0F] },
+  { k: 'bvv',   ecu: 'BVA', name: 'Gearbox computer voltage', unit: 'V', on: false, any: ['D551', 4, 1, 0, 0.1, 0] },
+  { k: 'bvspd', ecu: 'BVA', name: 'Front wheels average speed', unit: 'km/h', on: false, any: ['D533', 4, 2, 0, 0.01, 0] },
+  { k: 'bvwear', ecu: 'BVA', name: 'Gearbox oil wear counter', unit: '', on: false, any: ['D405', 4, 4, 0, 1, 0] },
+  { k: 'bvdrain', ecu: 'BVA', name: 'Gearbox oil change requested (1 = yes)', unit: '', on: false, any: ['D509', 4, 1, 0, 1, 0, 0x01] },
+  { k: 'bvkm',  ecu: 'BVA', name: 'Odometer (gearbox)', unit: 'km', on: false, any: ['D802', 4, 3, 0, 1, 0] },
+  { k: 'nsh1', ecu: 'BVA', name: 'Times in 1st gear', unit: '', on: false, any: ['D747', 4, 4, 0, 1, 0] },
+  { k: 'nsh2', ecu: 'BVA', name: 'Times in 2nd gear', unit: '', on: false, any: ['D748', 4, 4, 0, 1, 0] },
+  { k: 'nsh3', ecu: 'BVA', name: 'Times in 3rd gear', unit: '', on: false, any: ['D749', 4, 4, 0, 1, 0] },
+  { k: 'nsh4', ecu: 'BVA', name: 'Times in 4th gear', unit: '', on: false, any: ['D74A', 4, 4, 0, 1, 0] },
+  { k: 'nsh5', ecu: 'BVA', name: 'Times in 5th gear', unit: '', on: false, any: ['D74B', 4, 4, 0, 1, 0] },
+  { k: 'nsh6', ecu: 'BVA', name: 'Times in 6th gear', unit: '', on: false, any: ['D74C', 4, 4, 0, 1, 0] },
+  { k: 'nsh7', ecu: 'BVA', name: 'Times in 7th gear', unit: '', on: false, any: ['D75B', 4, 4, 0, 1, 0] },
+  { k: 'nsh8', ecu: 'BVA', name: 'Times in 8th gear', unit: '', on: false, any: ['D75C', 4, 4, 0, 1, 0] },
+  { k: 'nshR', ecu: 'BVA', name: 'Times in reverse', unit: '', on: false, any: ['D74D', 4, 4, 0, 1, 0] },
+  { k: 'nluc', ecu: 'BVA', name: 'Lock-up clutch activations', unit: '', on: false, any: ['D746', 4, 4, 0, 1, 0] },
+  // ----- Active Scan suspension (DiagBox CSS_UDS, X74). FL = front left, FR = front right, RL/RR = rear -----
+  { k: 'dcFL', ecu: 'SUSP', name: 'Damper current FL: command', unit: 'A', on: false, any: ['D40E', 4, 1, 0, 0.01, 0] },
+  { k: 'dmFL', ecu: 'SUSP', name: 'Damper current FL: measured', unit: 'A', on: false, any: ['D40F', 4, 1, 0, 0.01, 0] },
+  { k: 'dcFR', ecu: 'SUSP', name: 'Damper current FR: command', unit: 'A', on: false, any: ['D40E', 5, 1, 0, 0.01, 0] },
+  { k: 'dmFR', ecu: 'SUSP', name: 'Damper current FR: measured', unit: 'A', on: false, any: ['D40F', 5, 1, 0, 0.01, 0] },
+  { k: 'dcRL', ecu: 'SUSP', name: 'Damper current RL: command', unit: 'A', on: false, any: ['D40E', 6, 1, 0, 0.01, 0] },
+  { k: 'dmRL', ecu: 'SUSP', name: 'Damper current RL: measured', unit: 'A', on: false, any: ['D40F', 6, 1, 0, 0.01, 0] },
+  { k: 'dcRR', ecu: 'SUSP', name: 'Damper current RR: command', unit: 'A', on: false, any: ['D40E', 7, 1, 0, 0.01, 0] },
+  { k: 'dmRR', ecu: 'SUSP', name: 'Damper current RR: measured', unit: 'A', on: false, any: ['D40F', 7, 1, 0, 0.01, 0] },
+  { k: 'hFL',  ecu: 'SUSP', name: 'Body height sensor FL', unit: '%', on: false, any: ['D402', 4, 2, 0, 0.1, 0, 0x0FFF] },
+  { k: 'hFR',  ecu: 'SUSP', name: 'Body height sensor FR', unit: '%', on: false, any: ['D403', 4, 2, 0, 0.1, 0, 0x0FFF] },
+  { k: 'hRL',  ecu: 'SUSP', name: 'Body height sensor RL', unit: '%', on: false, any: ['D404', 4, 2, 0, 0.1, 0, 0x0FFF] },
+  { k: 'hRR',  ecu: 'SUSP', name: 'Body height sensor RR', unit: '%', on: false, any: ['D405', 4, 2, 0, 0.1, 0, 0x0FFF] },
+  { k: 'aFL',  ecu: 'SUSP', name: 'Vertical acceleration FL', unit: 'm/s²', on: false, any: ['D408', 4, 1, 0, 0.015, -1.6] },
+  { k: 'aFR',  ecu: 'SUSP', name: 'Vertical acceleration FR', unit: 'm/s²', on: false, any: ['D407', 4, 1, 0, 0.015, -1.6] },
+  { k: 'aR',   ecu: 'SUSP', name: 'Vertical acceleration rear', unit: 'm/s²', on: false, any: ['D409', 4, 1, 0, 0.015, -1.6] },
+  { k: 'pitch', ecu: 'SUSP', name: 'Body pitch angle', unit: '°', on: false, any: ['D40D', 4, 2, 1, 0.006, 0, 0x0FFF] },
+  { k: 'sspd', ecu: 'SUSP', name: 'Vehicle speed (suspension view)', unit: 'km/h', on: false, any: ['D400', 4, 2, 0, 0.01, 0] },
+  { k: 'sv',   ecu: 'SUSP', name: 'Suspension computer voltage', unit: 'V', on: false, any: ['D410', 4, 1, 0, 0.1, 0] },
+  // ----- body computer BSI (DiagBox BSI2010_EV, X74): battery and heated seats -----
+  { k: 'seatok', ecu: 'BSI', name: 'Heated seats allowed by energy management (1 = yes)', unit: '', on: false, any: ['D924', 4, 1, 0, 1, 0, 0x01] },
+  { k: 'seatpw', ecu: 'BSI', name: 'Heated seats power supply on (1 = yes)', unit: '', on: false, any: ['D931', 4, 1, 0, 1, 0, 0x01] },
+  { k: 'seatpw2', ecu: 'BSI', name: 'Heated seats supply relay (1 = on)', unit: '', on: false, any: ['DC54', 4, 1, 0, 1, 0, 0x01] },
+  { k: 'seatsw', ecu: 'BSI', name: 'Heated seat switches pressed (1 = yes)', unit: '', on: false, any: ['DC3A', 4, 1, 0, 1, 0, 0x01] },
+  { k: 'seatL', ecu: 'BSI', name: 'Heated seat level asked, driver', unit: '', on: false, any: ['D93B', 4, 1, 0, 1, 0] },
+  { k: 'seatR', ecu: 'BSI', name: 'Heated seat level asked, passenger', unit: '', on: false, any: ['D93C', 4, 1, 0, 1, 0] },
+  { k: 'seatlamp', ecu: 'BSI', name: 'Driver seat heating lamp (1 = on)', unit: '', on: false, any: ['D910', 4, 1, 0, 1, 0, 0x01] },
+  { k: 'eco',  ecu: 'BSI', name: 'Energy economy mode active (1 = yes, cuts comfort loads)', unit: '', on: false, any: ['DA4E', 4, 1, 0, 1, 0, 0x01] },
+  { k: 'bv',   ecu: 'BSI', name: 'Battery voltage (BSI)', unit: 'V', on: false, any: ['DA46', 4, 2, 0, 0.001, 0] },
+  { k: 'bsoc', ecu: 'BSI', name: 'Battery state of charge (BSI)', unit: '%', on: false, any: ['DA21', 4, 1, 0, 1, 0] },
+  { k: 'blev', ecu: 'BSI', name: 'Battery charge level class', unit: '', on: false, any: ['DA58', 4, 1, 0, 1, 0] },
+  { k: 'btemp', ecu: 'BSI', name: 'Battery temperature', unit: '°C', on: false, any: ['DA47', 4, 1, 0, 1, -40] },
+  { k: 'brest', ecu: 'BSI', name: 'Battery voltage at rest', unit: 'V', on: false, any: ['DA4D', 4, 2, 0, 0.01, 11] },
+  { k: 'bres', ecu: 'BSI', name: 'Battery internal resistance', unit: 'mΩ', on: false, any: ['DA4C', 4, 2, 0, 0.01, 0] },
+  { k: 'altv', ecu: 'BSI', name: 'Alternator target voltage', unit: 'V', on: false, any: ['DA45', 4, 1, 0, 0.1, 0] },
+  { k: 'bsiv', ecu: 'BSI', name: 'BSI supply voltage', unit: 'V', on: false, any: ['DA44', 4, 2, 0, 0.001, 0] },
 ];
 const profile = () => $('profile').value;
 const defOf = p => p.any || p[profile()];          // gearbox/suspension values use one definition whatever the engine profile
 const ecuOf = p => p.ecu || 'ENG';
 const psaActive = () => PSA.filter(p => p.on && defOf(p));
+// def = [did, byte position (62 = 1), length, signed, factor, offset, optional bit mask]
 function decodePsa(def, bytes) {
-  const [did, pos, len, signed, f, o] = def;
+  const [did, pos, len, signed, f, o, mask] = def;
   if (!bytes || bytes[0] !== 0x62 || bytes[1] !== parseInt(did.slice(0, 2), 16) || bytes[2] !== parseInt(did.slice(2), 16)) return '';
   const i = pos - 1;
   if (bytes.length < i + len) return '';
   let v = 0; for (let j = 0; j < len; j++) v = v * 256 + bytes[i + j];
-  if (signed && v >= 2 ** (8 * len - 1)) v -= 2 ** (8 * len);
+  let bits = 8 * len;
+  if (mask) {
+    let m = mask, sh = 0; while (m && !(m & 1)) { m >>>= 1; sh++; }
+    v = Math.floor(v / 2 ** sh) & m; bits = m.toString(2).length;
+  }
+  if (signed && v >= 2 ** (bits - 1)) v -= 2 ** bits;
   return Math.round((v * f + o) * 1000) / 1000;
 }
+const showVal = (p, v) => (v !== '' && p.map && p.map[v] !== undefined) ? p.map[v] + ' (' + v + ')' : v;
 function renderPsa() {
   $('psaList').innerHTML = '';
   let grp = '';
@@ -529,6 +640,12 @@ const PRESETS = {
             psa: ['rpm', 'clt', 'oilt', 'soot', 'dpfdp', 'regen', 'regkm', 'regavg', 'tturb', 'tcat', 'egr', 'dil', 'adblue'], pids: ['ATRV', '0D'] },
   full:   { name: '4 Engine + DPF', desc: 'Presets 2 and 3 together. Slower (about 2.5 s per row), fine for long drives.',
             psa: ['oilp', 'oilpt', 'oilt', 'clt', 'rpm', 'rail', 'railt', 'inj1', 'inj2', 'inj3', 'inj4', 'qinj2', 'boost', 'maf', 'egr', 'soot', 'dpfdp', 'regen', 'regkm', 'tturb', 'tcat', 'dil', 'adblue', 'offt'], pids: ['ATRV', '0D', '04'] },
+  gearbox: { name: '5 Gearbox', desc: 'EAT8 while driving: oil temp, gear, shifts, converter lock-up and slip, torque, line pressure solenoid. About 1.5 s per row.',
+            psa: ['bvat', 'gear', 'lever', 'shift', 'tcc', 'nmot', 'nin', 'nout', 'slip', 'tqr', 'tqd', 'tqb', 'bvped', 'slt', 'sltm', 'slu', 'slum', 'limp', 'clt'], pids: ['0D'] },
+  susp:   { name: '6 Suspension', desc: 'Active Scan dampers: current asked vs measured at each corner, body heights, vertical acceleration, pitch. Drive over bumps.',
+            psa: ['dcFL', 'dmFL', 'dcFR', 'dmFR', 'dcRL', 'dmRL', 'dcRR', 'dmRR', 'hFL', 'hFR', 'hRL', 'hRR', 'aFL', 'aFR', 'aR', 'pitch', 'sspd', 'sv'], pids: [] },
+  seats:  { name: '7 Heated seats / battery', desc: 'Body computer: is energy management allowing the heated seats, seat supply and switches, battery charge. Log while turning the seats on.',
+            psa: ['seatok', 'seatpw', 'seatpw2', 'seatsw', 'seatL', 'seatR', 'seatlamp', 'eco', 'bv', 'bsoc', 'blev', 'btemp', 'altv', 'rpm'], pids: ['ATRV'] },
 };
 var curPreset = (() => { try { return JSON.parse(localStorage.getItem('ds7cfg2') || '{}').preset || ''; } catch (e) { return ''; } })();
 function applyPreset(id) {
@@ -546,6 +663,16 @@ function renderPresets() {
     b.onclick = () => applyPreset(id); box.appendChild(b);
   });
   $('presetInfo').textContent = curPreset ? 'Active: ' + PRESETS[curPreset].name + ' — ' + PRESETS[curPreset].desc : 'Tap a preset to tick the right values below. You can still change single boxes afterwards.';
+  // same buttons and a clear "what is being logged" line on the Live / Log page
+  const lb = $('livePresetBtns'); lb.innerHTML = '';
+  Object.entries(PRESETS).forEach(([id, pr]) => {
+    const b = document.createElement('button'); b.textContent = pr.name;
+    if (id === curPreset) b.className = 'pri';
+    b.onclick = () => applyPreset(id); lb.appendChild(b);
+  });
+  const n = columns().filter(c => !/^mic/.test(c.key)).length;
+  const mods = [...new Set(psaActive().map(p => ECUS[ecuOf(p)].name.split(' (')[0]))];
+  $('livePreset').textContent = (curPreset ? 'Preset: ' + PRESETS[curPreset].name : 'Preset: custom selection') + ' · ' + n + ' values' + (mods.length ? ' from ' + mods.join(', ') : '') + (logging ? ' · LOGGING NOW' : '');
 }
 
 function renderPids() {
@@ -600,7 +727,7 @@ function decodeDid(d, bytes) {
 let last = {};
 function columns() {
   const cols = [];
-  psaActive().forEach(p => cols.push({ key: 'x' + p.k, name: p.name, unit: p.unit, raw: 'r' + (ecuOf(p) === 'ENG' ? '' : ecuOf(p) + '_') + defOf(p)[0] }));
+  psaActive().forEach(p => cols.push({ p, key: 'x' + p.k, name: p.name, unit: p.unit, raw: 'r' + (ecuOf(p) === 'ENG' ? '' : ecuOf(p) + '_') + defOf(p)[0] }));
   PIDS.filter(p => p.on).forEach(p => cols.push({ key: 'p' + p.id, name: p.name, unit: p.unit }));
   DIDS.forEach(d => cols.push({ key: 'd' + d.did + '_' + d.start, name: d.name, unit: '', raw: 'r' + d.did }));
   if (mic.on) { cols.push({ key: 'micRms', name: 'Mic avg', unit: 'dB' }); cols.push({ key: 'micPeak', name: 'Mic peak', unit: 'dB' }); }
@@ -742,7 +869,7 @@ async function startLogging() {
   if (rows.length && !csvSaved && !confirm('The previous log (' + rows.length + ' rows) has not been downloaded. Start a new log anyway?')) return;
   csvSaved = false; dpfReset();
   rows = []; logCols = columns(); t0 = Date.now(); pendingMarker = ''; mic.startedAt = 0;
-  logging = true; sessionOpenedAt = {};
+  logging = true; sessionOpenedAt = {}; renderPresets();
   $('btnLog').textContent = 'Stop logging'; $('btnLog').className = 'red';
   $('btnCsv').disabled = true;
   keepAwake();
@@ -764,7 +891,7 @@ async function startLogging() {
     dpfWatch(row);
     rows.push(row);
     Object.assign(last, row);
-    for (const c of logCols) { const el = $('v_' + c.key); if (el) el.firstChild.textContent = (row[c.key] === '' ? '–' : row[c.key]) + ' '; }
+    for (const c of logCols) { const el = $('v_' + c.key); if (el) el.firstChild.textContent = (row[c.key] === '' ? '–' : (c.p ? showVal(c.p, row[c.key]) : row[c.key])) + ' '; }
     $('logInfo').textContent = rows.length + ' rows, ' + row.t + ' s' + (row.marker ? ' — marker saved' : '');
     if (rows.length % 10 === 0) backup();
     const wait = (+$('interval').value || 1000) - (Date.now() - cycleStart);
@@ -773,7 +900,7 @@ async function startLogging() {
 }
 function stopLogging() {
   if (!logging) return;
-  logging = false;
+  logging = false; renderPresets();
   $('btnLog').textContent = 'Start logging'; $('btnLog').className = 'pri';
   $('btnLog').disabled = !connected;
   $('btnCsv').disabled = rows.length === 0;
@@ -867,10 +994,10 @@ function renderEcuFound() {
   ECU_FOUND.forEach(f => {
     const tr = document.createElement('tr');
     const known = Object.entries(ECUS).find(([k, e]) => e.tx === f.tx);
-    tr.innerHTML = `<td>${f.tx} → ${f.rx}</td><td class="small">${known ? known[1].name : ''}</td><td><button data-k="BVA">Gearbox</button> <button data-k="SUSP">Suspension</button> <button data-k="CAM">Camera</button></td>`;
+    tr.innerHTML = `<td>${f.tx} → ${f.rx}</td><td class="small">${known ? known[1].name : ''}</td><td><button data-k="BVA">Gearbox</button> <button data-k="SUSP">Suspension</button> <button data-k="BSI">BSI</button></td>`;
     tr.querySelectorAll('button').forEach(b => b.onclick = () => {
       Object.assign(ECUS[b.dataset.k], { tx: f.tx, rx: f.rx }); saveEcus(); curHeader = '';
-      renderEcuFound(); renderScanEcu(); renderPsa();
+      renderEcuFound(); renderScanEcu(); renderPsa(); renderMods();
     });
     $('ecuRows').appendChild(tr);
   });
@@ -890,7 +1017,12 @@ function renderFound() {
 }
 // Codes DiagBox lists for the Delphi DCM7.1 (read service), used for the quick "all known codes" scan (engine)
 const DIAGBOX_DIDS = '2101 2103 2281 2282 2301 2305 2306 2309 230E 230F 231D 232A 232B 232C 2331 2349 2365 238C 238F 2394 23B6 23B7 D400 D402 D403 D404 D405 D406 D407 D408 D409 D40A D40D D40E D411 D412 D414 D415 D416 D417 D418 D41A D41B D41C D41E D41F D421 D422 D423 D424 D425 D426 D429 D42A D42D D42E D42F D435 D438 D43B D43C D43D D43E D43F D440 D445 D446 D447 D460 D461 D462 D463 D464 D465 D466 D467 D468 D469 D472 D474 D475 D476 D477 D478 D47B D47D D486 D487 D488 D489 D48A D48C D48E D491 D492 D496 D497 D498 D49A D49C D4A0 D4A4 D4A5 D4AA D4AD D4AF D4B0 D4B9 D4BA D4C0 D4C2 D4C3 D4CA D4D2 D4D9 D4E7 D4EA D4EB D4EF D507 D508 D509 D50A D50B D50C D50D D50E D50F D510 D511 D512 D513 D514 D515 D516 D517 D518 D519 D51E D51F D520 D521 D522 D523 D524 D525 D526 D527 D528 D529 D52C D52D D52E D52F D530 D531 D532 D533 D534 D535 D536 D537 D538 D53A D53B D53C D53D D53E D53F D540 D541 D542 D543 D544 D545 D546 D547 D548 D549 D54A D54B D54C D54D D54E D550 D551 D552 D553 D554 D555 D556 D557 D558 D559 D55B D55C D55D D55F D561 D562 D563 D564 D565 D566 D567 D568 D569 D56A D56B D56C D56D D56E D56F D570 D571 D572 D573 D574 D575 D577 D578 D579 D57A D57B D57C D57F D580 D58A D58B D58C D58D D59B D59D D59E D59F D5A0 D5AC D5AD D601 D602 D700 D703 D704 D705 D706 D707 D708 D709 D70A D70B D70C D70D D70E D711 D712 D713 D714 D715 D716 D717 D718 D719 D71A D71B D71E D71F D720 D721 D722 D723 D724 D725 D726 D729 D72B D72C D730 D731 D732 D733 D734 D735 D73B D741 D742 D747 D748 D749 D74B D74C D74F D755 D758 D759 D75B D75D D767 D76F D787 D788 D789 D78A DADC DADD DB76 DC02 E000 E001 E003 E005 E006 E00B E00C E00D E00E E00F E010 E011 E012 E013 E014 E016 E017 E019 E01A E01D E01E E01F E020 E021 E022 E023 E024 E025 E026 E027 E028 E029 E02A E02B E02C E02D E02E E02F E030 E031 E032 E033 E034 E035 E036 E037 E038 E039 E03A E03C E03E E03F E043 E044 E045 E046 E047 E048 E049 E04A E04D E054 E055 E056 E071 E075 E077 E078 E081 E087 E088 E090 E500 E501 E502 F190 F196 FD02 FE00 FE01 FE02'.split(' ');
-const KNOWN_DIDS = { ENG: DIAGBOX_DIDS, BVA: [], SUSP: [], CAM: [] };   // gearbox / suspension lists filled from DiagBox below
+const KNOWN_DIDS = {
+  ENG: DIAGBOX_DIDS,
+  BVA: '2100 2101 D405 D406 D500 D501 D502 D503 D504 D505 D506 D507 D508 D509 D510 D511 D512 D513 D514 D515 D516 D517 D51B D520 D530 D531 D532 D533 D550 D551 D552 D553 D554 D555 D604 D605 D606 D607 D608 D609 D60A D60B D60C D60D D60E D60F D610 D611 D612 D613 D614 D615 D616 D617 D618 D619 D61A D61B D61C D61D D61E D61F D620 D621 D622 D623 D625 D626 D650 D651 D652 D653 D654 D655 D670 D671 D672 D673 D700 D701 D703 D704 D705 D708 D709 D70B D70E D711 D730 D731 D742 D743 D744 D745 D746 D747 D748 D749 D74A D74B D74C D74D D74E D750 D751 D752 D753 D754 D755 D756 D757 D758 D759 D75A D75B D75C D75D D801 D802 DADC DADD F186 F18B F196'.split(' '),
+  SUSP: 'D400 D402 D403 D404 D405 D407 D408 D409 D40A D40B D40D D40E D40F D410'.split(' '),
+  BSI: 'D910 D924 D926 D931 D934 D93B D93C D93D D93E DC3A DC54 DA00 DA21 DA40 DA44 DA45 DA46 DA47 DA4B DA4C DA4D DA4E DA58 DA66 DA67'.split(' '),
+};   // gearbox / suspension lists filled from DiagBox below
 const rng = (a, b) => { const o = []; for (let d = parseInt(a, 16); d <= parseInt(b, 16); d++) o.push(hex4(d)); return o; };
 const QUEUE = [
   { id: 'known', name: 'All codes DiagBox knows for this computer', dids: () => KNOWN_DIDS[scanEcu()] || [], on: true },
@@ -988,6 +1120,107 @@ $('btnScanCsv').onclick = () => {
   download('ds7_psa_codes_' + stamp() + '.csv', new Blob([out], { type: 'text/csv' }));
 };
 
+// ---------- modules: per-computer values and fault codes (read-only) ----------
+let FAULTS = {};            // key -> { at, list: [{code, status, now, stored}], err }
+const modBusy = () => logging || scanning;
+function dtcCode(b0, b1, b2) {
+  const L = 'PCBU'[b0 >> 6];
+  return L + ((b0 >> 4) & 3) + (b0 & 15).toString(16).toUpperCase() + hex2(b1) + ' ' + hex2(b2);   // e.g. B1234 + failure-type byte
+}
+async function readFaults(k) {
+  await setHeader(k); await ensureSession();
+  let b = toBytes(await send('1902FF', 4000));
+  if (!b || b[0] !== 0x59) { const b2 = toBytes(await send('19020F', 4000)); if (b2 && b2[0] === 0x59) b = b2; }
+  if (!b) return { err: 'no answer (computer absent or asleep)' };
+  if (b[0] === 0x7F) return { err: 'refused (code ' + hex2(b[2] || 0) + ')' };
+  if (b[0] !== 0x59) return { err: 'unexpected reply ' + b.map(hex2).join(' ') };
+  const list = [];
+  for (let i = 3; i + 3 < b.length; i += 4) {
+    const st = b[i + 3];
+    if (!st) continue;
+    list.push({ code: dtcCode(b[i], b[i + 1], b[i + 2]), status: hex2(st), now: !!(st & 1), stored: !!(st & 8) });
+  }
+  return { list };
+}
+function faultHtml(f) {
+  if (!f) return '';
+  if (f.err) return `<div class="small">Faults: ${f.err}</div>`;
+  if (!f.list.length) return `<div class="small" style="color:#1b7a2e">No fault codes ✓ <span class="small">(${f.at})</span></div>`;
+  return `<table><tr><th>Code</th><th>State</th><th>Status byte</th></tr>` + f.list.map(d =>
+    `<tr><td><b>${d.code}</b></td><td>${d.now ? '<span style="color:#b00020">present now</span>' : 'stored (intermittent / past)'}${d.stored ? ', confirmed' : ''}</td><td class="small">${d.status}</td></tr>`).join('') +
+    `</table><div class="small">${f.at}. Search the code with "DS7" or "PSA" to see what it means, or ask me.</div>`;
+}
+function renderMods() {
+  const box = $('modCards'); if (!box) return;
+  box.innerHTML = '';
+  Object.entries(ECUS).forEach(([k, e]) => {
+    const n = PSA.filter(p => ecuOf(p) === k && defOf(p)).length;
+    const c = document.createElement('div'); c.className = 'card';
+    c.innerHTML = `<h3>${e.name} <span class="small">${e.tx} → ${e.rx}</span></h3>
+      <div class="row"><button data-a="f">Read fault codes</button>${n ? `<button data-a="v">Read all ${n} values now</button>` : ''}<button data-a="id">Read identity</button></div>
+      <div id="mf_${k}">${faultHtml(FAULTS[k])}</div><div id="mv_${k}"></div>`;
+    c.querySelectorAll('button').forEach(b => { b.disabled = !connected; b.onclick = () => modAction(k, b.dataset.a); });
+    box.appendChild(c);
+  });
+  $('btnAllFaults').disabled = !connected;
+}
+async function modAction(k, a) {
+  if (modBusy()) { alert('Stop logging / scanning first.'); return; }
+  const out = a === 'f' ? $('mf_' + k) : $('mv_' + k);
+  out.innerHTML = '<div class="small">Reading…</div>';
+  try {
+    if (a === 'f') {
+      FAULTS[k] = Object.assign(await readFaults(k), { at: new Date().toLocaleTimeString() });
+      out.innerHTML = faultHtml(FAULTS[k]);
+    } else if (a === 'id') {
+      await setHeader(k); await ensureSession();
+      const r = [];
+      for (const did of ['F0FE', 'F080', 'F18C', 'F190']) {
+        const b = toBytes(await send('22' + did, 2000));
+        if (b && b[0] === 0x62) r.push(`<tr><td>${did}</td><td class="small">${b.slice(3).map(hex2).join(' ')}</td><td class="small">${b.slice(3).filter(x => x >= 32 && x < 127).map(x => String.fromCharCode(x)).join('')}</td></tr>`);
+      }
+      out.innerHTML = r.length ? '<table>' + r.join('') + '</table>' : '<div class="small">No answer</div>';
+    } else {
+      await setHeader(k); await ensureSession();
+      const seen = {}, rowsHtml = [];
+      for (const p of PSA.filter(p => ecuOf(p) === k && defOf(p))) {
+        const def = defOf(p), did = def[0];
+        if (!(did in seen)) seen[did] = toBytes(await send('22' + did, 1500));
+        const v = decodePsa(def, seen[did]);
+        rowsHtml.push(`<tr><td>${p.name}</td><td><b>${v === '' ? '–' : showVal(p, v)}</b> ${p.unit}</td><td class="small">${did}</td></tr>`);
+        out.innerHTML = '<table>' + rowsHtml.join('') + '</table>';
+      }
+      out.innerHTML += `<div class="small">Read at ${new Date().toLocaleTimeString()}. "–" = this computer did not answer that code.</div>`;
+    }
+  } catch (e) { out.innerHTML = '<div class="small">Error: ' + e.message + '</div>'; }
+}
+$('btnAllFaults').onclick = async () => {
+  if (modBusy()) { alert('Stop logging / scanning first.'); return; }
+  scanning = true; $('btnAllFaults').disabled = true;
+  ECU_FOUND.forEach(f => { if (!Object.values(ECUS).some(e => e.tx === f.tx)) ECUS['X' + f.tx] = { name: 'Computer ' + f.tx, tx: f.tx, rx: f.rx }; });
+  renderMods();
+  const keys = Object.keys(ECUS); let i = 0, tot = 0;
+  for (const k of keys) {
+    $('faultInfo').textContent = `Reading ${ECUS[k].name} (${++i} of ${keys.length})…`;
+    FAULTS[k] = Object.assign(await readFaults(k), { at: new Date().toLocaleTimeString() });
+    tot += FAULTS[k].list ? FAULTS[k].list.length : 0;
+    $('mf_' + k).innerHTML = faultHtml(FAULTS[k]);
+  }
+  scanning = false; $('btnAllFaults').disabled = !connected;
+  $('faultInfo').textContent = `Done: ${tot} fault codes in ${keys.filter(k => FAULTS[k].list).length} computers that answered. Saved to Downloads.`;
+  $('btnFaultCsv').onclick();
+};
+$('btnFaultCsv').onclick = () => {
+  let out = 'computer,request_id,code,state,status_byte,read_at\n';
+  Object.entries(FAULTS).forEach(([k, f]) => {
+    const e = ECUS[k] || { name: k, tx: '' };
+    if (f.err) out += `${csvCell(e.name)},${e.tx},,${csvCell(f.err)},,${f.at}\n`;
+    else if (!f.list.length) out += `${csvCell(e.name)},${e.tx},,no faults,,${f.at}\n`;
+    else f.list.forEach(d => out += `${csvCell(e.name)},${e.tx},${d.code},${d.now ? 'present now' : 'stored'}${d.stored ? ' confirmed' : ''},${d.status},${f.at}\n`);
+  });
+  download('ds7_faults_' + stamp() + '.csv', new Blob([out], { type: 'text/csv' }));
+};
+
 // ---------- terminal ----------
 $('btnSend').onclick = async () => {
   const c = $('cmd').value.trim().toUpperCase().replace(/\s/g, ''); if (!c) return;
@@ -1002,7 +1235,7 @@ $('cmd').addEventListener('keydown', e => { if (e.key === 'Enter') $('btnSend').
 $('btnTermClear').onclick = () => $("termOut").textContent = '';
 
 // ---------- start ----------
-renderScanEcu(); renderQueue(); renderPresets(); renderPids(); renderPsa(); renderDids(); renderFound(); renderVals(); checkRecover();
+renderScanEcu(); renderMods(); renderQueue(); renderPresets(); renderPids(); renderPsa(); renderDids(); renderFound(); renderVals(); checkRecover();
 if (!navigator.bluetooth) setStatus('No Web Bluetooth here — use Chrome on Android/Windows');
 </script>
 </body>
