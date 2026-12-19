@@ -38,7 +38,7 @@
 </head>
 <body>
 <header>
-  <b>DS7 Logger</b> <span class="small">v19.12 16:05</span>
+  <b>DS7 Logger</b> <span class="small">v19.12 17:15</span>
   <span class="st" id="status">Not connected</span>
   <button class="pri" id="btnConnect">Connect</button>
 </header>
@@ -175,6 +175,16 @@
     <div class="small">Reads stored and current fault codes (read-only, nothing is cleared). Ignition on. Computers found with "Find computers" on the scanner tab are included too.</div>
     <div class="row"><button class="pri" id="btnAllFaults" disabled>Read all fault codes</button><button id="btnFaultCsv">Download fault list</button></div>
     <div class="small" id="faultInfo"></div>
+  </div>
+  <div class="card" id="batCard">
+    <h3>Battery test</h3>
+    <div class="small">Three steps, about 3 minutes. Best done after the car has stood for a few hours (morning is ideal). Results are kept so you can compare days.</div>
+    <div class="row"><button id="btnBat1" disabled>1 Rest check (ignition on, engine off)</button></div>
+    <div class="row"><button id="btnBat2" disabled>2 Crank test (tap, then start the engine)</button></div>
+    <div class="row"><button id="btnBat3" disabled>3 Charging check (engine running 1 min)</button></div>
+    <div id="batOut"></div>
+    <div class="row"><button id="btnBatCsv">Download battery history</button></div>
+    <div id="batHist" class="small"></div>
   </div>
   <div id="modCards"></div>
 </section>
@@ -478,6 +488,10 @@ const PSA = [
   { k: 'regen', name: 'DPF regeneration state', unit: '', on: false, DCM71: ['D521', 4, 1, 0, 1, 0], EDC17C60: ['D521', 4, 1, 0, 1, 0] },
   { k: 'dil',   name: 'Oil dilution', unit: '%', on: false, DCM71: ['D51F', 4, 2, 0, 0.0625, 0], EDC17C60: ['D51F', 4, 2, 0, 0.0625, 0] },
   { k: 'soc',   name: 'Battery state of charge', unit: '%', on: false, DCM71: ['D467', 4, 2, 0, 0.0625, 0], EDC17C60: ['D467', 4, 2, 0, 0.0625, 0] },
+  { k: 'ebv',   name: 'Battery voltage (battery sensor)', unit: 'V', on: false, DCM71: ['D78A', 4, 2, 0, 1 / 128, 0], EDC17C60: ['D78A', 4, 2, 0, 1 / 128, 0] },
+  { k: 'ebt',   name: 'Battery temperature', unit: '°C', on: false, DCM71: ['D496', 4, 2, 0, 0.5, 0], EDC17C60: ['D496', 4, 2, 0, 0.5, 0] },
+  { k: 'ebst',  name: 'Battery charge state', unit: '', on: false, DCM71: ['D742', 4, 1, 0, 1, 0], EDC17C60: ['D742', 4, 1, 0, 1, 0], map: { 0: 'good', 1: 'charging / medium', 2: 'discharging / low', 3: 'n/a', 4: 'invalid' } },
+  { k: 'echg',  name: 'Charging voltage target', unit: 'V', on: false, DCM71: ['D766', 4, 2, 0, 1 / 128, 0], EDC17C60: ['D766', 4, 2, 0, 1 / 128, 0] },
   { k: 'water', name: 'Water in diesel (1 = yes)', unit: '', on: false, DCM71: ['D52C', 4, 1, 0, 1, 0], EDC17C60: ['D52C', 4, 1, 0, 1, 0] },
   { k: 'ecut',  name: 'Engine computer temperature', unit: '°C', on: false, DCM71: ['D435', 4, 2, 1, 1, 0], EDC17C60: ['D435', 4, 2, 1, 1, 0] },
   // warm-up suspects: systems that switch state while the engine warms; compare their switch moment with when the tick stops
@@ -647,6 +661,8 @@ const PRESETS = {
             psa: ['bvat', 'gear', 'lever', 'shift', 'tcc', 'nmot', 'nin', 'nout', 'slip', 'tqr', 'tqd', 'tqb', 'bvped', 'slt', 'sltm', 'slu', 'slum', 'slc1m', 'slc2m', 'slc3m', 'slb1m', 'limp', 'limp2', 'bvhot', 'bvwear', 'bvdrain', 'clt'], pids: ['0D'] },
   susp:   { name: '6 Suspension', desc: 'Active Scan dampers: current asked vs measured at each corner, body heights, vertical acceleration, pitch. Drive over bumps.',
             psa: ['dcFL', 'dmFL', 'dcFR', 'dmFR', 'dcRL', 'dmRL', 'dcRR', 'dmRR', 'hFL', 'hFR', 'hRL', 'hRR', 'aFL', 'aFR', 'aR', 'pitch', 'sspd', 'sv'], pids: [] },
+  battery: { name: '8 Battery', desc: 'Engine-side battery sensor: voltage, current (+ = charging), state of charge, temperature, charging target. Works with the normal adapter.',
+            psa: ['ebv', 'batA', 'soc', 'ebst', 'ebt', 'echg', 'altld', 'rpm', 'clt'], pids: ['ATRV', '0D'] },
   seats:  { name: '7 Heated seats / battery', desc: 'Body computer: is energy management allowing the heated seats, seat supply and switches, battery charge. Log while turning the seats on.',
             psa: ['seatok', 'seatpw', 'seatpw2', 'seatsw', 'seatL', 'seatR', 'seatlamp', 'eco', 'bv', 'bsoc', 'blev', 'btemp', 'altv', 'rpm'], pids: ['ATRV'] },
 };
@@ -1171,6 +1187,7 @@ function renderMods() {
     box.appendChild(c);
   });
   $('btnAllFaults').disabled = !connected;
+  ['btnBat1', 'btnBat2', 'btnBat3'].forEach(id => $(id).disabled = !connected); batShow();
 }
 async function modAction(k, a) {
   if (modBusy()) { alert('Stop logging / scanning first.'); return; }
@@ -1257,6 +1274,90 @@ $('btnFaultCsv').onclick = () => {
     else f.list.forEach(d => out += `${csvCell(e.name)},${e.tx},${d.code},${d.now ? 'present now' : (d.stored ? 'stored' : (d.pending ? 'pending' : 'failed since clear'))}${d.lamp ? ' + warning lamp' : ''},${d.status},${f.at}\n`);
   });
   download('ds7_faults_' + stamp() + '.csv', new Blob([out], { type: 'text/csv' }));
+};
+
+// ---------- battery test (engine computer battery sensor + adapter voltage) ----------
+let BAT = { };                                        // current test
+let BATHIST = JSON.parse(localStorage.getItem('ds7bathist') || '[]');
+const pv = k => PSA.find(p => p.k === k);
+async function readKeys(keys) {
+  await setHeader('ENG');
+  const o = {}, seen = {};
+  for (const k of keys) {
+    const p = pv(k), d = defOf(p);
+    if (!(d[0] in seen)) seen[d[0]] = toBytes(await send('22' + d[0], 1500));
+    o[k] = decodePsa(d, seen[d[0]]);
+  }
+  return o;
+}
+async function adapterV() { const r = await send('ATRV', 800); const m = r.match(/([\d.]+)\s*V/i); return m ? +m[1] : null; }
+const verdict = (ok, txt) => `<span style="color:${ok === 2 ? '#1b7a2e' : ok === 1 ? '#a05a00' : '#b00020'};font-weight:bold">${txt}</span>`;
+function batShow() {
+  const b = BAT, L = [];
+  if (b.rest) {
+    const v = b.rest.v, i = b.rest.i;
+    L.push(`<b>1 Rest:</b> ${v} V (adapter ${b.rest.va} V), state of charge ${b.rest.soc}%, current ${i} A, battery ${b.rest.t} °C, state ${showVal(pv('ebst'), b.rest.st)}. ` +
+      (v >= 12.45 ? verdict(2, 'Good charge') : v >= 12.2 ? verdict(1, 'Partly charged') : verdict(0, 'Low charge')) +
+      (i < -8 ? ' <span class="small">(heavy load right now, so the voltage reads a bit low)</span>' : ''));
+  }
+  if (b.crank) {
+    const m = b.crank.min;
+    L.push(`<b>2 Crank:</b> lowest ${m} V, starting took ${b.crank.dur} s. ` +
+      (m >= 10.0 ? verdict(2, 'Strong') : m >= 9.6 ? verdict(1, 'OK but weakening') : verdict(0, 'Weak: battery struggles to crank')) +
+      ` <span class="small">(cold engines dip more; below 9.6 V on a mild day means the battery is tired or flat)</span>`);
+  }
+  if (b.chg) {
+    const v = b.chg.v;
+    L.push(`<b>3 Charging:</b> ${v} V (target ${b.chg.tgt} V), current ${b.chg.i} A into the battery, state of charge ${b.chg.soc}%. ` +
+      (v >= 13.6 && v <= 15 ? verdict(2, 'Alternator charging') : v > 15 ? verdict(0, 'Over-charging') : verdict(1, 'Low charging voltage (the smart alternator may be saving fuel; repeat after a minute)')) +
+      (b.chg.i > 20 ? ' <span class="small">Large charge current = battery was quite empty.</span>' : ''));
+  }
+  $('batOut').innerHTML = L.map(x => `<div style="margin:6px 0">${x}</div>`).join('');
+  $('batHist').innerHTML = BATHIST.length ? 'Earlier tests: ' + BATHIST.slice(-6).map(h => `${h.date}: rest ${h.rest ?? '–'} V, crank ${h.crank ?? '–'} V, SoC ${h.soc ?? '–'}%`).join(' · ') : '';
+}
+function batSave() {
+  const b = BAT, d = new Date();
+  const h = { date: d.getDate() + '.' + (d.getMonth() + 1) + '. ' + hex2b(d.getHours()) + ':' + hex2b(d.getMinutes()), rest: b.rest?.v, restAdapter: b.rest?.va, soc: b.rest?.soc, restCurrent: b.rest?.i, temp: b.rest?.t,
+              crank: b.crank?.min, crankDur: b.crank?.dur, charge: b.chg?.v, chargeTarget: b.chg?.tgt, chargeCurrent: b.chg?.i, socRunning: b.chg?.soc };
+  if (b.idx === undefined) { BATHIST.push(h); b.idx = BATHIST.length - 1; } else BATHIST[b.idx] = h;
+  localStorage.setItem('ds7bathist', JSON.stringify(BATHIST.slice(-60)));
+}
+async function batStep(n) {
+  if (modBusy()) { alert('Stop logging / scanning first.'); return; }
+  scanning = true;
+  try {
+    if (n === 1) {
+      BAT = {};
+      $('batOut').innerHTML = 'Reading…';
+      const o = await readKeys(['ebv', 'soc', 'batA', 'ebt', 'ebst', 'rpm']);
+      if (o.rpm > 300) { alert('The engine is running. Step 1 needs ignition on, engine off.'); }
+      BAT.rest = { v: o.ebv, va: await adapterV(), soc: o.soc, i: o.batA, t: o.ebt, st: o.ebst };
+    } else if (n === 2) {
+      $('batOut').innerHTML += '<div><b>Start the engine now…</b> (recording 15 s)</div>';
+      await setHeader('OBD');
+      let min = 99, t0 = Date.now(), tMin = 0, lastLow = 0, firstLow = 0, samples = 0;
+      while (Date.now() - t0 < 15000) {
+        const v = await adapterV(); if (v === null) continue; samples++;
+        if (v < min) { min = v; tMin = Date.now(); }
+        if (v < 11.5) { if (!firstLow) firstLow = Date.now(); lastLow = Date.now(); }
+      }
+      BAT.crank = { min, dur: firstLow ? ((lastLow - firstLow) / 1000 + 0.1).toFixed(1) : '?', samples };
+      if (min > 11.5) alert('No voltage dip seen. Did the engine start during the 15 s? Try step 2 again with the engine off first.');
+    } else {
+      const o = await readKeys(['ebv', 'echg', 'batA', 'soc', 'rpm']);
+      if (o.rpm < 300) { alert('The engine is not running.'); }
+      BAT.chg = { v: o.ebv, tgt: o.echg, i: o.batA, soc: o.soc };
+    }
+    batSave(); batShow();
+  } catch (e) { $('batOut').innerHTML += '<div class="small">Error: ' + e.message + '</div>'; }
+  finally { scanning = false; }
+}
+$('btnBat1').onclick = () => batStep(1);
+$('btnBat2').onclick = () => batStep(2);
+$('btnBat3').onclick = () => batStep(3);
+$('btnBatCsv').onclick = () => {
+  const keys = ['date', 'rest', 'restAdapter', 'soc', 'restCurrent', 'temp', 'crank', 'crankDur', 'charge', 'chargeTarget', 'chargeCurrent', 'socRunning'];
+  download('ds7_battery_tests_' + stamp() + '.csv', new Blob([keys.join(',') + '\n' + BATHIST.map(h => keys.map(k => csvCell(h[k])).join(',')).join('\n') + '\n'], { type: 'text/csv' }));
 };
 
 // ---------- terminal ----------
