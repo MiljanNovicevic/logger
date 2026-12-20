@@ -38,7 +38,7 @@
 </head>
 <body>
 <header>
-  <b id="appTitle">DS7 Logger</b> <select id="car" title="Which car"><option value="ds7">DS 7</option><option value="epica">Chevy Epica</option></select> <span class="small">v20.12 10:30</span>
+  <b id="appTitle">DS7 Logger</b> <select id="car" title="Which car"><option value="ds7">DS 7</option><option value="epica">Chevy Epica</option></select> <span class="small">v20.12 11:30</span>
   <span class="st" id="status">Not connected</span>
   <button class="pri" id="btnConnect">Connect</button>
 </header>
@@ -187,6 +187,12 @@
     <div id="batOut"></div>
     <div class="row"><button id="btnBatCsv">Download battery history</button></div>
     <div id="batHist" class="small"></div>
+  </div>
+  <div class="card" id="epFindCard" style="display:none">
+    <h3>ABS / ESP and other computers (experimental)</h3>
+    <div class="small">Standard OBD only reaches the engine. This looks for the ABS / ESP computer and the others (gearbox, airbag, body) by asking each likely address "are you there". Ignition on, engine off. Quick search about 1 minute, full search about 5 minutes. Read-only.</div>
+    <div class="row"><button class="pri" id="btnEpFind" disabled>Find ABS / ESP and others</button><label><input type="checkbox" id="epFull"> full search (every address)</label></div>
+    <div class="small" id="epFindInfo"></div>
   </div>
   <div id="modCards"></div>
 </section>
@@ -381,7 +387,7 @@ let offTime = '';
 let ecuIdent = '';
 
 // ---------- Chevy Epica: plain OBD-II, protocol found automatically (CAN or K-line) ----------
-let isCan = true, canPhys = true, SUPPORTED = null, vin = '';
+let isCan = true, canPhys = true, SUPPORTED = null, vin = '', epProto = '';
 const OBD_PROTOCOLS = { 1: 'SAE J1850 PWM', 2: 'SAE J1850 VPW', 3: 'ISO 9141-2 (K-line)', 4: 'ISO 14230 KWP2000 (K-line, 5-baud init)', 5: 'ISO 14230 KWP2000 (K-line, fast init)', 6: 'CAN 11-bit 500k', 7: 'CAN 29-bit 500k', 8: 'CAN 11-bit 250k', 9: 'CAN 29-bit 250k' };
 // all hex bytes of every reply line (frame numbers "0:" and length lines dropped)
 function lineBytes(resp) {
@@ -402,7 +408,7 @@ async function initEpica() {
   setStatus('Finding the car\'s OBD protocol (up to 20 s)…');
   const r0 = await send('0100', 20000);
   const dp = (await send('ATDPN')).replace(/[^0-9A-F]/gi, '').slice(-1);
-  isCan = /[6-9AB]/i.test(dp); canPhys = /[68]/.test(dp);        // 11-bit CAN: talk to 7E0 / 7E1 directly
+  epProto = dp.toUpperCase(); isCan = /[6-9AB]/i.test(dp); canPhys = /[68]/.test(dp);        // 11-bit CAN: talk to 7E0 / 7E1 directly
   const proto = OBD_PROTOCOLS[parseInt(dp, 16)] || ('protocol ' + dp);
   termLog('Epica: 0100 → ' + r0 + ' · protocol ' + dp + ' ' + proto, true);
   if (!toBytes(r0)) { $('carInfo').textContent = 'The car did not answer. Ignition on (engine running is fine) and try Connect again.'; return; }
@@ -455,9 +461,18 @@ async function setHeader(which) {
   if (which === 'PSA') which = 'ENG';
   if (curHeader === which) return true;
   if (EPICA) {               // plain OBD: physical 7E0 / 7E1 on CAN; on K-line every computer answers the broadcast
-    if (canPhys) {
-      const e = which === 'OBD' ? ECUS.ENG : ECUS[which];
-      await send('ATSH' + e.tx); await send('ATCRA' + e.rx); await send('ATFCSM0');
+    const e = which === 'OBD' ? ECUS.ENG : ECUS[which];
+    if (e && e.kaddr) {      // K-line computer found by the address search: new init with its address
+      await send('ATPC'); await send('ATSH81' + e.kaddr + 'F1'); await send('ATWM81' + e.kaddr + 'F13E');
+      const r = epProto === '4' ? (await send('ATIIA' + e.kaddr), await send('ATSI', 8000)) : await send('ATFI', 5000);
+      curHeader = which; return /OK/.test(r);
+    }
+    if (!isCan && /^K/.test(curHeader)) {     // back to the engine broadcast after talking to another K-line computer
+      await send('ATPC'); await send('ATSHC133F1'); await send('ATWMC133F13E');
+    }
+    if (canPhys && e) {
+      await send('ATSH' + e.tx); await send('ATCRA' + e.rx);
+      if (e.found) { await send('ATFCSH' + e.tx); await send('ATFCSD300000'); await send('ATFCSM1'); } else await send('ATFCSM0');
     }
     curHeader = which; return true;
   }
@@ -1276,8 +1291,81 @@ async function readObdFaults(k) {
   st.forEach(c => add(c, 'stored')); pe.forEach(c => add(c, 'pending')); pm.forEach(c => add(c, 'permanent'));
   return { list, notRun: 0 };
 }
+// ---------- Epica: find ABS / ESP and other computers, read their codes with KWP2000 (or UDS on CAN) ----------
+// Usual K-line target addresses (SAE J2178 / KWP2000): 28-2B brakes ABS/ESP, 18-1F gearbox, 58-5F airbag, 40-4F body, 60-6F cluster
+const K_NAMES = a => a >= 0x28 && a <= 0x2F ? 'ABS / ESP (likely)' : a >= 0x18 && a <= 0x1F ? 'Gearbox (likely)' : a >= 0x10 && a <= 0x17 ? 'Engine' : a >= 0x58 && a <= 0x5F ? 'Airbag (likely)' : a >= 0x40 && a <= 0x4F ? 'Body computer (likely)' : a >= 0x60 && a <= 0x6F ? 'Instrument cluster (likely)' : 'Unknown computer';
+const K_QUICK = [0x28, 0x29, 0x2A, 0x2B, 0x2C, 0x18, 0x19, 0x1A, 0x58, 0x59, 0x5A, 0x40, 0x41, 0x60, 0x61, 0x70, 0x80, 0x98, 0x99, 0x10, 0x11, 0x12];
+async function findEpica() {
+  if (logging || scanning) { alert('Stop logging first.'); return; }
+  scanning = true; $('btnEpFind').disabled = true;
+  const found = [];
+  try {
+    if (!isCan) {
+      const list = $('epFull').checked ? [...K_QUICK, ...[...Array(254).keys()].map(i => i + 1).filter(a => !K_QUICK.includes(a) && a !== 0xF1)] : K_QUICK;
+      let i = 0;
+      for (const a of list) {
+        if (!connected || !scanning) break;
+        const ad = hex2(a);
+        $('epFindInfo').textContent = `Asking address ${ad} (${++i} of ${list.length}) · ${found.length} answered`;
+        await send('ATPC'); await send('ATSH81' + ad + 'F1'); await send('ATWM81' + ad + 'F13E');
+        const r = epProto === '4' ? (await send('ATIIA' + ad), await send('ATSI', 8000)) : await send('ATFI', 5000);
+        if (/OK/.test(r)) found.push({ key: 'K' + ad, name: K_NAMES(a) + ' · address ' + ad, kaddr: ad });
+      }
+      await send('ATPC'); await send('ATSHC133F1'); await send('ATWMC133F13E'); curHeader = '';
+    } else {
+      const cands = [...rng('0700', '07FF'), ...rng('0240', '025F')].map(x => x.slice(1)).filter(t => !['7DF', '7E0', '7E1'].includes(t));
+      const quick = [...rng('07E2', '07E7'), ...rng('0240', '024F'), ...rng('0700', '070F'), ...rng('0740', '074F'), ...rng('0760', '076F'), ...rng('07A0', '07AF'), ...rng('07C0', '07CF')].map(x => x.slice(1));
+      const list = $('epFull').checked ? cands : quick;
+      await send('ATAR'); await send('ATH1'); await send('ATST19'); await send('ATFCSM0'); curHeader = 'MANUAL';
+      let i = 0;
+      for (const tx of list) {
+        if (!connected || !scanning) break;
+        if (++i % 4 === 0) $('epFindInfo').textContent = `Asking ${tx} (${i} of ${list.length}) · ${found.length} answered`;
+        await send('ATSH' + tx);
+        const r = await send('3E00', 800);
+        r.split('\n').forEach(l => {
+          const m = l.replace(/\s/g, '').toUpperCase().match(/^([0-7][0-9A-F]{2})0[1-7](7E|7F3E)/);
+          if (m && m[1] !== '7E8' && m[1] !== '7E9' && !found.some(f => f.tx === tx)) found.push({ key: 'C' + tx, name: (/^24/.test(tx) && tx === '243' ? 'ABS / ESP (likely)' : 'Computer') + ' · ' + tx + ' → ' + m[1], tx, rx: m[1], found: true });
+        });
+      }
+      await send('ATH0'); await send('ATAR'); await send('ATST32'); curHeader = '';
+    }
+  } finally { scanning = false; $('btnEpFind').disabled = !connected; }
+  Object.keys(ECUS).forEach(k => { if (/^[KC]/.test(k)) delete ECUS[k]; });
+  found.forEach(f => ECUS[f.key] = Object.assign({ tx: f.tx || f.kaddr, rx: f.rx || 'F1' }, f));
+  $('epFindInfo').textContent = found.length ? `${found.length} computer(s) answered: ${found.map(f => f.name).join(', ')}. Use their cards below.` :
+    'Nobody else answered.' + ($('epFull').checked ? ' This adapter may not reach the ABS on this car (on some GM Daewoo cars it sits on a separate OBD pin).' : ' Try again with "full search" ticked.');
+  termLog('Epica computers found: ' + (found.map(f => f.name).join(', ') || 'none'), true);
+  renderMods();
+}
+$('btnEpFind').onclick = findEpica;
+// KWP2000 18 02 FF 00: every stored code with its status. Reply 58 NN then [hi lo status] per code.
+async function readKwpFaults(k) {
+  if (!(await setHeader(k))) return { err: 'no answer (the computer did not wake up)' };
+  let b = toBytes(await send('1802FF00', 5000));
+  if (ECUS[k].found && (!b || b[0] !== 0x58)) {          // CAN computer: maybe UDS instead
+    const u = toBytes(await send('1902FF', 4000));
+    if (u && u[0] === 0x59) {
+      const list = [];
+      for (let i = 3; i + 3 < u.length; i += 4) { const st = u[i + 3]; if (st & 0x2D) list.push({ code: dtcCode(u[i], u[i + 1], u[i + 2]), status: hex2(st), now: !!(st & 1), stored: !!(st & 8), pending: !!(st & 4), lamp: !!(st & 0x80) }); }
+      ECUS[k].svc = 'uds'; return { list, notRun: 0 };
+    }
+  }
+  if (!b) return { err: 'no answer' };
+  if (b[0] === 0x7F) return { err: 'refused (code ' + hex2(b[2] || 0) + ')' };
+  if (b[0] !== 0x58) return { err: 'unexpected reply ' + b.map(hex2).join(' ') };
+  ECUS[k].svc = 'kwp';
+  const list = [];
+  for (let i = 2; i + 2 < b.length; i += 3) {
+    const st = b[i + 2];
+    // KWP status: bit 7 warning lamp, bits 6-5: 01 stored not present, 10 present now, 11 present and stored
+    list.push({ code: 'PCBU'[b[i] >> 6] + ((b[i] >> 4) & 3) + (b[i] & 15).toString(16).toUpperCase() + hex2(b[i + 1]), status: hex2(st),
+      now: (st & 0x40) !== 0, stored: (st & 0x20) !== 0 || !(st & 0x40), pending: false, lamp: !!(st & 0x80) });
+  }
+  return { list, notRun: 0 };
+}
 async function readFaults(k) {
-  if (EPICA) return readObdFaults(k);
+  if (EPICA) return (k === 'ENG' || k === 'TCM') ? readObdFaults(k) : readKwpFaults(k);
   await setHeader(k);
   let b = toBytes(await send('1902FF', 4000));
   if (!b || b[0] !== 0x59) { const b2 = toBytes(await send('19020F', 4000)); if (b2 && b2[0] === 0x59) b = b2; }
@@ -1306,17 +1394,19 @@ function renderMods() {
   const box = $('modCards'); if (!box) return;
   box.innerHTML = '';
   Object.entries(ECUS).forEach(([k, e]) => {
-    if (EPICA && k !== 'ENG' && !isCan) return;          // K-line: one card covers every computer
+    if (EPICA && k === 'TCM' && !isCan) return;          // K-line: the engine card covers every OBD computer
+    const mod = EPICA && /^[KC]/.test(k);                 // computer found by the ABS / ESP search
     const n = EPICA ? (k === 'ENG' ? PIDS.filter(p => p.id !== 'ATRV' && (!SUPPORTED || SUPPORTED.has(p.id))).length : 0) : PSA.filter(p => ecuOf(p) === k && defOf(p)).length;
     const c = document.createElement('div'); c.className = 'card';
-    const title = EPICA && !isCan ? 'All OBD computers' : e.name;
-    c.innerHTML = `<h3>${title} <span class="small">${EPICA && !isCan ? 'K-line' : e.tx + ' → ' + e.rx}</span></h3>${e.pins38 ? '<div class="small" style="color:#7a4100">Needs the OBD pin 3/8 switch cable (body diagnostic bus). Without it this computer won\'t answer.</div>' : ''}
-      <div class="row"><button data-a="f">Read fault codes</button><button data-a="clr" style="color:#b00020">Clear fault codes</button>${n ? `<button data-a="v">Read all ${n} values now</button>` : ''}<button data-a="id">Read identity</button></div>
+    const title = mod ? e.name : EPICA && !isCan ? 'All OBD computers (check-engine codes)' : e.name;
+    c.innerHTML = `<h3>${title} <span class="small">${mod ? (e.kaddr ? 'K-line' : 'CAN') : EPICA && !isCan ? 'K-line' : e.tx + ' → ' + e.rx}</span></h3>${e.pins38 ? '<div class="small" style="color:#7a4100">Needs the OBD pin 3/8 switch cable (body diagnostic bus). Without it this computer won\'t answer.</div>' : ''}
+      <div class="row"><button data-a="f">Read fault codes</button><button data-a="clr" style="color:#b00020">Clear fault codes</button>${n ? `<button data-a="v">Read all ${n} values now</button>` : ''}${mod ? '<button data-a="ds">Find data codes</button>' : ''}<button data-a="id">Read identity</button></div>
       <div id="mf_${k}">${faultHtml(FAULTS[k])}</div><div id="mv_${k}"></div>`;
     c.querySelectorAll('button').forEach(b => { b.disabled = !connected; b.onclick = () => modAction(k, b.dataset.a); });
     box.appendChild(c);
   });
   $('btnAllFaults').disabled = !connected;
+  if (EPICA) { $('epFindCard').style.display = ''; $('btnEpFind').disabled = !connected; }
   ['btnBat1', 'btnBat2', 'btnBat3'].forEach(id => $(id).disabled = !connected); batShow();
 }
 async function modAction(k, a) {
@@ -1328,6 +1418,29 @@ async function modAction(k, a) {
     if (a === 'f') {
       FAULTS[k] = Object.assign(await readFaults(k), { at: new Date().toLocaleTimeString() });
       out.innerHTML = faultHtml(FAULTS[k]);
+    } else if (EPICA && /^[KC]/.test(k) && a === 'id') {
+      if (!(await setHeader(k))) { out.innerHTML = '<div class="small">No answer</div>'; return; }
+      const r = [];
+      for (const req of ['1A80', '1A90', '1A91', '1A92', '1A94', '1A9A', '1A9B', '22F190', '22F18C', '22F187']) {
+        const b = toBytes(await send(req, 2500));
+        if (b && (b[0] === 0x5A || b[0] === 0x62)) { const d = b.slice(b[0] === 0x5A ? 2 : 3);
+          r.push(`<tr><td>${req}</td><td class="small">${d.map(hex2).join(' ')}</td><td>${d.filter(x => x >= 32 && x < 127).map(x => String.fromCharCode(x)).join('')}</td></tr>`); }
+      }
+      out.innerHTML = r.length ? '<table>' + r.join('') + '</table>' : '<div class="small">No identity answer</div>';
+    } else if (EPICA && a === 'ds') {
+      // KWP2000 21 xx (read data by local ID): list every ID that answers, so the wheel speeds, switches etc. can be found
+      if (!(await setHeader(k))) { out.innerHTML = '<div class="small">No answer</div>'; return; }
+      const got = [];
+      scanning = true;
+      try {
+        for (let id = 1; id <= 0xFF && connected; id++) {
+          if (id % 8 === 0) out.innerHTML = `<div class="small">Asking data code 21 ${hex2(id)} … ${got.length} answered</div>`;
+          const b = toBytes(await send('21' + hex2(id), 1500));
+          if (b && b[0] === 0x61 && b[1] === id) got.push({ id: hex2(id), hex: b.slice(2).map(hex2).join(' ') });
+        }
+      } finally { scanning = false; }
+      out.innerHTML = got.length ? '<table><tr><th>Code</th><th>Reply bytes</th></tr>' + got.map(g => `<tr><td>21 ${g.id}</td><td class="small">${g.hex}</td></tr>`).join('') + '</table><div class="small">Saved to Downloads. Send me the file (best: one with the car still, one rolling slowly) and I\'ll work out which bytes are the wheel speeds and switches.</div>' : '<div class="small">No data codes answered.</div>';
+      if (got.length) download(FILE + '_datacodes_' + k + '_' + stamp() + '.csv', new Blob(['computer,code,reply\n' + got.map(g => `${csvCell(ECUS[k].name)},21${g.id},${g.hex}`).join('\n') + '\n'], { type: 'text/csv' }));
     } else if (EPICA && a === 'id') {
       await setHeader(k);
       const r = [];
@@ -1377,7 +1490,7 @@ async function clearFaults(k) {
   FAULTS[k] = before; out.innerHTML = faultHtml(before);
   if (before.err) { alert(e.name + ': ' + before.err + '. Nothing was cleared.'); return; }
   const list = before.list.map(d => d.code + (d.now ? ' (present now)' : '')).join('\n') || 'no real faults stored';
-  const warn = EPICA ? '\n\nClearing also resets the emission self-tests (readiness). Fine for a repair, but the car needs a few drives before a technical inspection.' : k === 'ENG' ? '\n\nEngine: clearing also resets all emission self-tests (readiness) and learned fault counters. Only do it if you need to.' : '';
+  const warn = EPICA && /^[KC]/.test(k) ? '\n\nIf the ABS / ESP lamp stays on after clearing, the fault is still there.' : EPICA ? '\n\nClearing also resets the emission self-tests (readiness). Fine for a repair, but the car needs a few drives before a technical inspection.' : k === 'ENG' ? '\n\nEngine: clearing also resets all emission self-tests (readiness) and learned fault counters. Only do it if you need to.' : '';
   if (!confirm(`Clear fault codes in ${e.name}?\n\nNow stored:\n${list}${warn}\n\nThe list is saved to Downloads first. Ignition on, engine off is best.`)) return;
   let csv = 'computer,request_id,code,state,status_byte,read_at\n';
   before.list.forEach(d => csv += `${csvCell(e.name)},${e.tx},${d.code},${d.now ? 'present now' : (d.stored ? 'stored' : 'pending')},${d.status},${before.at}\n`);
@@ -1385,12 +1498,13 @@ async function clearFaults(k) {
   scanning = true;
   try {
     await setHeader(k);
-    const r = toBytes(await send(EPICA ? '04' : '14FFFFFF', 6000));
+    const clr = !EPICA ? '14FFFFFF' : /^[KC]/.test(k) ? (e.svc === 'uds' ? '14FFFFFF' : '14FF00') : '04';
+    const r = toBytes(await send(clr, 6000));
     let msg;
-    if (r && r[0] === (EPICA ? 0x44 : 0x54)) msg = 'Cleared ✓';
+    if (r && r[0] === (clr === '04' ? 0x44 : 0x54)) msg = 'Cleared ✓';
     else if (r && r[0] === 0x7F) msg = 'The computer refused (code ' + hex2(r[2] || 0) + '). Nothing was cleared.';
     else msg = 'No clear confirmation from the computer.';
-    termLog(e.name + (EPICA ? ' clear 04 → ' : ' clear 14FFFFFF → ') + (r ? r.map(hex2).join(' ') : 'no answer'), true);
+    termLog(e.name + ' clear ' + clr + ' → ' + (r ? r.map(hex2).join(' ') : 'no answer'), true);
     await sleep(1500);
     FAULTS[k] = Object.assign(await readFaults(k), { at: new Date().toLocaleTimeString() });
     out.innerHTML = `<div class="small"><b>${msg}</b> Read again after clearing:</div>` + faultHtml(FAULTS[k]) +
@@ -1402,7 +1516,7 @@ $('btnAllFaults').onclick = async () => {
   scanning = true; $('btnAllFaults').disabled = true;
   ECU_FOUND.forEach(f => { if (!Object.values(ECUS).some(e => e.tx === f.tx)) ECUS['X' + f.tx] = { name: 'Computer ' + f.tx, tx: f.tx, rx: f.rx }; });
   renderMods();
-  const keys = Object.keys(ECUS).filter(k => !(EPICA && !isCan && k !== 'ENG')); let i = 0, tot = 0;
+  const keys = Object.keys(ECUS).filter(k => !(EPICA && !isCan && k === 'TCM')); let i = 0, tot = 0;
   for (const k of keys) {
     $('faultInfo').textContent = `Reading ${ECUS[k].name} (${++i} of ${keys.length})…`;
     FAULTS[k] = Object.assign(await readFaults(k), { at: new Date().toLocaleTimeString() });
@@ -1533,7 +1647,7 @@ $('btnBatCsv').onclick = () => {
 $('btnSend').onclick = async () => {
   const c = $('cmd').value.trim().toUpperCase().replace(/\s/g, ''); if (!c) return;
   // Read-only safety: only reads, sessions, tester present, OBD mode 01-09 reads (not 04 = clear) and AT setup commands
-  const ok = /^AT(?!PP)/.test(c) || /^(22|19|1A|3E)[0-9A-F]*$/.test(c) || /^10(01|03|C0)$/.test(c) || /^0[1235679][0-9A-F]*$/.test(c);
+  const ok = /^AT(?!PP)/.test(c) || /^(22|19|1A|3E|18|17|21)[0-9A-F]*$/.test(c) || /^10(01|03|C0)$/.test(c) || /^0[1235679][0-9A-F]*$/.test(c);
   if (!ok) { termLog('> ' + c + '\nBLOCKED: this app is read-only. Writing, clearing, resets and routines are not allowed.', true); return; }
   if (/^ATSH/.test(c)) curHeader = 'MANUAL';
   const r = await send(c, 4000);
