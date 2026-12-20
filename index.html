@@ -38,7 +38,7 @@
 </head>
 <body>
 <header>
-  <b>DS7 Logger</b> <span class="small">v19.12 17:20</span>
+  <b id="appTitle">DS7 Logger</b> <select id="car" title="Which car"><option value="ds7">DS 7</option><option value="epica">Chevy Epica</option></select> <span class="small">v20.12 10:30</span>
   <span class="st" id="status">Not connected</span>
   <button class="pri" id="btnConnect">Connect</button>
 </header>
@@ -46,7 +46,7 @@
   <button data-tab="live" class="sel">Live / Log</button>
   <button data-tab="setup">What to log</button>
   <button data-tab="mods">Modules &amp; faults</button>
-  <button data-tab="scan">PSA scanner</button>
+  <button data-tab="scan" id="tabScan">PSA scanner</button>
   <button data-tab="term">Terminal</button>
 </nav>
 
@@ -55,6 +55,7 @@
   <div class="card">
     <div id="livePreset" style="padding:8px;border-radius:8px;background:#e8f0fe;color:#123a7a;font-weight:bold"></div>
     <div class="row" id="livePresetBtns" style="margin-top:6px"></div>
+    <div class="small" id="carInfo"></div>
   </div>
   <div class="card">
     <div class="row">
@@ -66,7 +67,7 @@
       <input id="markText" placeholder="Marker text, e.g. N-D test" style="flex:1;min-width:120px">
       <button id="btnMark">Add marker</button>
     </div>
-    <div class="row">
+    <div class="row" id="tickRow">
       <button class="qm" data-m="tick present">Tick present</button>
       <button class="qm" data-m="tick quieter">Tick quieter</button>
       <button class="qm" data-m="tick gone">Tick gone</button>
@@ -90,10 +91,11 @@
     <div class="small" id="presetInfo">Tap a preset to tick the right values below. You can still change single boxes afterwards.</div>
   </div>
   <div class="card">
-    <h3>Standard OBD values (engine ECU 7E0)</h3>
+    <h3 id="pidTitle">Standard OBD values (engine ECU 7E0)</h3>
+    <div class="small" id="obdInfo"></div>
     <div id="pidList"></div>
   </div>
-  <div class="card">
+  <div class="card ds7only">
     <h3>PSA values: engine, gearbox, suspension (codes from DiagBox)</h3>
     <div class="row">
       <label>Engine computer
@@ -106,7 +108,7 @@
     <div class="small" id="ecuIdent">Engine computer ID: read on connect</div>
     <div id="psaList"></div>
   </div>
-  <div class="card">
+  <div class="card ds7only">
     <h3>Extra custom PSA codes (UDS service 22, ECU 6A8 → 688)</h3>
     <div class="row">
       <label>Diagnostic session
@@ -172,13 +174,13 @@
 <section id="mods">
   <div class="card">
     <h3>Fault codes from all computers</h3>
-    <div class="small">Reads stored and current fault codes (read-only, nothing is cleared). Ignition on. Computers found with "Find computers" on the scanner tab are included too.</div>
+    <div class="small" id="faultNote">Reads stored and current fault codes (read-only, nothing is cleared). Ignition on. Computers found with "Find computers" on the scanner tab are included too.</div>
     <div class="row"><button class="pri" id="btnAllFaults" disabled>Read all fault codes</button><button id="btnFaultCsv">Download fault list</button></div>
     <div class="small" id="faultInfo"></div>
   </div>
   <div class="card" id="batCard">
     <h3>Battery test</h3>
-    <div class="small">Three steps, about 3 minutes. Best done after the car has stood for a few hours (morning is ideal). Results are kept so you can compare days.</div>
+    <div class="small" id="batNote">Three steps, about 3 minutes. Best done after the car has stood for a few hours (morning is ideal). Results are kept so you can compare days.</div>
     <div class="row"><button id="btnBat1" disabled>1 Rest check (ignition on, engine off)</button></div>
     <div class="row"><button id="btnBat2" disabled>2 Crank test (tap, then start the engine)</button></div>
     <div class="row"><button id="btnBat3" disabled>3 Charging check (engine running 1 min)</button></div>
@@ -201,6 +203,15 @@
 
 <script>
 'use strict';
+// ---------- which car: DS 7 (PSA, full) or Chevy Epica (generic OBD-II only). Each car keeps its own settings. ----------
+const CAR = (() => {
+  const q = new URLSearchParams(location.search).get('car');
+  if (q === 'epica' || q === 'ds7') { localStorage.setItem('loggerCar', q); return q; }
+  return localStorage.getItem('loggerCar') === 'epica' ? 'epica' : 'ds7';
+})();
+const EPICA = CAR === 'epica';
+const LS = s => (EPICA ? 'epica' : 'ds7') + s;          // localStorage key per car
+const FILE = EPICA ? 'epica' : 'ds7';                    // download file name prefix
 // ---------- helpers ----------
 const $ = id => document.getElementById(id);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -343,6 +354,7 @@ function send(cmd, timeout = 2500) {
 }
 
 async function initElm() {
+  if (EPICA) return initEpica();
   await send('ATZ', 4000); await sleep(500);
   for (const c of ['ATE0', 'ATL0', 'ATS0', 'ATH0', 'ATSP6', 'ATAT1', 'ATCAF1']) await send(c);
   curHeader = '';
@@ -368,10 +380,59 @@ async function initElm() {
 let offTime = '';
 let ecuIdent = '';
 
+// ---------- Chevy Epica: plain OBD-II, protocol found automatically (CAN or K-line) ----------
+let isCan = true, canPhys = true, SUPPORTED = null, vin = '';
+const OBD_PROTOCOLS = { 1: 'SAE J1850 PWM', 2: 'SAE J1850 VPW', 3: 'ISO 9141-2 (K-line)', 4: 'ISO 14230 KWP2000 (K-line, 5-baud init)', 5: 'ISO 14230 KWP2000 (K-line, fast init)', 6: 'CAN 11-bit 500k', 7: 'CAN 29-bit 500k', 8: 'CAN 11-bit 250k', 9: 'CAN 29-bit 250k' };
+// all hex bytes of every reply line (frame numbers "0:" and length lines dropped)
+function lineBytes(resp) {
+  return (resp || '').split('\n').map(l => l.replace(/\s/g, '').toUpperCase().replace(/^[0-9A-F]:/, ''))
+    .filter(l => /^[0-9A-F]+$/.test(l) && l.length > 3).map(l => l.match(/../g).map(h => parseInt(h, 16)));
+}
+// text of a mode 09 reply (VIN, calibration ID, computer name), CAN multi-frame or K-line lines
+function obdText(resp, pid) {
+  const out = [];
+  if (isCan) { const b = toBytes(resp); if (b && b[0] === 0x49 && b[1] === pid) out.push(...b.slice(3)); }
+  else lineBytes(resp).forEach(b => { if (b[0] === 0x49 && b[1] === pid) out.push(...b.slice(3)); });
+  return String.fromCharCode(...out.filter(x => x >= 32 && x < 127)).trim();
+}
+async function initEpica() {
+  await send('ATZ', 4000); await sleep(500);
+  for (const c of ['ATE0', 'ATL0', 'ATS0', 'ATH0', 'ATSP0', 'ATAT1', 'ATCAF1']) await send(c);
+  curHeader = '';
+  setStatus('Finding the car\'s OBD protocol (up to 20 s)…');
+  const r0 = await send('0100', 20000);
+  const dp = (await send('ATDPN')).replace(/[^0-9A-F]/gi, '').slice(-1);
+  isCan = /[6-9AB]/i.test(dp); canPhys = /[68]/.test(dp);        // 11-bit CAN: talk to 7E0 / 7E1 directly
+  const proto = OBD_PROTOCOLS[parseInt(dp, 16)] || ('protocol ' + dp);
+  termLog('Epica: 0100 → ' + r0 + ' · protocol ' + dp + ' ' + proto, true);
+  if (!toBytes(r0)) { $('carInfo').textContent = 'The car did not answer. Ignition on (engine running is fine) and try Connect again.'; return; }
+  // which standard values this car supports (bit masks 0100 / 0120 / 0140)
+  SUPPORTED = new Set();
+  for (const base of [0x00, 0x20, 0x40]) {
+    const b = base === 0 ? toBytes(r0) : toBytes(await send('01' + hex2(base), 2000));
+    if (!b || b[0] !== 0x41 || b[1] !== base || b.length < 6) break;
+    for (let i = 0; i < 32; i++) if (b[2 + (i >> 3)] & (0x80 >> (i & 7))) SUPPORTED.add(hex2(base + i + 1));
+    if (!SUPPORTED.has(hex2(base + 0x20))) break;
+  }
+  // VIN (mode 09 PID 02), dash lamp and number of stored codes (0101)
+  const vt = obdText(await send('0902', 4000), 2).replace(/[^0-9A-Z]/g, '');
+  vin = vt.length >= 17 ? vt.slice(-17) : '';
+  let mil = '';
+  const m = toBytes(await send('0101', 2000));
+  if (m && m[0] === 0x41 && m[1] === 0x01) mil = (m[2] & 0x80 ? 'check-engine lamp ON' : 'check-engine lamp off') + ', ' + (m[2] & 0x7F) + ' stored fault code(s)';
+  ecuIdent = (vin ? 'VIN ' + vin + ' · ' : '') + proto;
+  $('carInfo').textContent = 'Chevy Epica connected: ' + proto + (vin ? ' · VIN ' + vin : '') + (mil ? ' · ' + mil : '') + ' · ' + SUPPORTED.size + ' standard values supported.';
+  $('obdInfo').textContent = $('carInfo').textContent;
+  renderPids(); renderMods();
+}
+
 // header switching between standard OBD (7E0/7E8) and PSA engine ECU (6A8/688)
 // ---------- PSA computers (CAN request / reply addresses) ----------
 // DiagBox names for the DS7 (X74): engine CMM_DCM71, gearbox BVA_AXN8, suspension CSS_UDS, body computer BSI2010_EV
-const ECUS = {
+const ECUS = EPICA ? {
+  ENG: { name: 'Engine', tx: '7E0', rx: '7E8' },
+  TCM: { name: 'Automatic gearbox', tx: '7E1', rx: '7E9' },
+} : {
   ENG:  { name: 'Engine', tx: '6A8', rx: '688' },
   BVA:  { name: 'Gearbox (EAT8)', tx: '6A9', rx: '689' },
   SUSP: { name: 'Active Scan suspension', tx: '6B0', rx: '690' },
@@ -386,13 +447,20 @@ const ECUS = {
   CMB:  { name: 'Instrument cluster', tx: '75F', rx: '65F', pins38: true },
   CLIM: { name: 'Climate control', tx: '76D', rx: '66D', pins38: true },
 };
-try { const a = JSON.parse(localStorage.getItem('ds7ecus') || '{}'); Object.keys(a).forEach(k => { if (ECUS[k] && k !== 'ENG') Object.assign(ECUS[k], a[k]); }); } catch (e) {}
+if (!EPICA) try { const a = JSON.parse(localStorage.getItem('ds7ecus') || '{}'); Object.keys(a).forEach(k => { if (ECUS[k] && k !== 'ENG') Object.assign(ECUS[k], a[k]); }); } catch (e) {}
 const saveEcus = () => localStorage.setItem('ds7ecus', JSON.stringify(Object.fromEntries(Object.entries(ECUS).map(([k, e]) => [k, { tx: e.tx, rx: e.rx }]))));
 // header switching between standard OBD (7E0/7E8) and a PSA computer (ECUS key; 'PSA' = engine)
 let curHeader = '', sessionOpenedAt = {}, lastTesterPresent = {};
 async function setHeader(which) {
   if (which === 'PSA') which = 'ENG';
   if (curHeader === which) return true;
+  if (EPICA) {               // plain OBD: physical 7E0 / 7E1 on CAN; on K-line every computer answers the broadcast
+    if (canPhys) {
+      const e = which === 'OBD' ? ECUS.ENG : ECUS[which];
+      await send('ATSH' + e.tx); await send('ATCRA' + e.rx); await send('ATFCSM0');
+    }
+    curHeader = which; return true;
+  }
   if (which === 'OBD') {
     await send('ATSH7E0'); await send('ATCRA7E8'); await send('ATFCSM0');
   } else {
@@ -452,6 +520,26 @@ const PIDS = [
   { id: '33', name: 'Baro pressure', unit: 'kPa', on: false, f: b => b[0] },
   { id: '42', name: 'ECU voltage', unit: 'V', on: false, f: b => (b[0] * 256 + b[1]) / 1000 },
 ];
+// extra standard values for the Epica (petrol 2.0/2.5 straight-six and 2.0 VCDi diesel); unsupported ones are marked after connecting
+if (EPICA) {
+  PIDS.forEach(p => p.on = ['ATRV', '05', '0C', '0D'].includes(p.id));
+  PIDS.push(
+    { id: '03', name: 'Fuel system (petrol only)', unit: '', on: false, f: b => b[0] },
+    { id: '06', name: 'Short-term fuel trim', unit: '%', on: false, f: b => (b[0] - 128) * 100 / 128 },
+    { id: '07', name: 'Long-term fuel trim', unit: '%', on: false, f: b => (b[0] - 128) * 100 / 128 },
+    { id: '0E', name: 'Ignition timing advance', unit: '°', on: false, f: b => b[0] / 2 - 64 },
+    { id: '11', name: 'Throttle position', unit: '%', on: false, f: b => b[0] * 100 / 255 },
+    { id: '14', name: 'O2 sensor before cat (B1S1)', unit: 'V', on: false, f: b => b[0] / 200 },
+    { id: '15', name: 'O2 sensor after cat (B1S2)', unit: 'V', on: false, f: b => b[0] / 200 },
+    { id: '2C', name: 'EGR commanded', unit: '%', on: false, f: b => b[0] * 100 / 255 },
+    { id: '49', name: 'Accelerator pedal', unit: '%', on: false, f: b => b[0] * 100 / 255 },
+    { id: '2F', name: 'Fuel level', unit: '%', on: false, f: b => b[0] * 100 / 255 },
+    { id: '1F', name: 'Time since engine start', unit: 's', on: false, f: b => b[0] * 256 + b[1] },
+    { id: '21', name: 'Distance driven with lamp on', unit: 'km', on: false, f: b => b[0] * 256 + b[1] },
+    { id: '31', name: 'Distance since codes cleared', unit: 'km', on: false, f: b => b[0] * 256 + b[1] },
+  );
+  PIDS.forEach(p => { p.name = p.name.replace(' (OBD)', ''); });
+}
 // ---------- PSA engine values, extracted from DiagBox (DSD database, RDBI service) ----------
 // Per engine computer: [did, byte position in reply (1-based, 62=1), length, signed, factor, offset]
 // Values are read big-endian. The raw reply is always saved too.
@@ -607,6 +695,7 @@ function decodePsa(def, bytes) {
 const showVal = (p, v) => (v !== '' && p.map && p.map[v] !== undefined) ? p.map[v] + ' (' + v + ')' : v;
 function renderPsa() {
   $('psaList').innerHTML = '';
+  if (EPICA) return;
   let grp = '';
   PSA.forEach(p => {
     const d = defOf(p);
@@ -624,9 +713,10 @@ function renderPsa() {
 
 function loadCfg() {
   try {
-    const c = JSON.parse(localStorage.getItem('ds7cfg2') || '{}');
+    const c = JSON.parse(localStorage.getItem(LS('cfg2')) || '{}');
     if (c.pids) PIDS.forEach(p => { if (p.id in c.pids) p.on = c.pids[p.id]; });
-    if (c.psa) PSA.forEach(p => { if (p.k in c.psa) p.on = c.psa[p.k]; });
+    if (EPICA) PSA.forEach(p => p.on = false);
+    else if (c.psa) PSA.forEach(p => { if (p.k in c.psa) p.on = c.psa[p.k]; });
     if (c.profile) $('profile').value = c.profile;
     if (c.session !== undefined) $('session').value = c.session;
     if (c.interval) $('interval').value = c.interval;
@@ -636,7 +726,7 @@ function loadCfg() {
 let DIDS = loadCfg();
 let FOUND = JSON.parse(localStorage.getItem('ds7found') || '{}');
 function saveCfg() {
-  localStorage.setItem('ds7cfg2', JSON.stringify({
+  localStorage.setItem(LS('cfg2'), JSON.stringify({
     pids: Object.fromEntries(PIDS.map(p => [p.id, p.on])),
     psa: Object.fromEntries(PSA.map(p => [p.k, p.on])), profile: profile(),
     session: $('session').value, interval: $('interval').value, dids: DIDS, preset: typeof curPreset === 'undefined' ? '' : curPreset,
@@ -666,7 +756,18 @@ const PRESETS = {
   seats:  { name: '7 Heated seats / battery', desc: 'Body computer: is energy management allowing the heated seats, seat supply and switches, battery charge. Log while turning the seats on.',
             psa: ['seatok', 'seatpw', 'seatpw2', 'seatsw', 'seatL', 'seatR', 'seatlamp', 'eco', 'bv', 'bsoc', 'blev', 'btemp', 'altv', 'rpm'], pids: ['ATRV'] },
 };
-var curPreset = (() => { try { return JSON.parse(localStorage.getItem('ds7cfg2') || '{}').preset || ''; } catch (e) { return ''; } })();
+const EPICA_PRESETS = {
+  health: { name: '1 Engine health', desc: 'Everyday check while driving: temperatures, revs, load, air flow, timing, throttle, battery.',
+            psa: [], pids: ['ATRV', '05', '0C', '0D', '04', '0F', '10', '0E', '11'] },
+  diesel: { name: '2 Diesel: boost / rail / EGR', desc: '2.0 VCDi: boost, rail pressure, air mass and EGR under load. Accelerate hard in 3rd gear to check boost and rail.',
+            psa: [], pids: ['05', '0C', '0D', '04', '0B', '23', '10', '2C', '0F', '11', '49'] },
+  warm:   { name: '3 Cold start / idle', desc: 'Start cold and let it idle: warm-up, idle speed, trims, timing.',
+            psa: [], pids: ['ATRV', '05', '0F', '0C', '03', '06', '07', '0E', '11', '1F'] },
+  trip:   { name: '4 Long drive', desc: 'Lighter set for long trips: speed, revs, temperature, load, fuel level, battery.',
+            psa: [], pids: ['ATRV', '05', '0C', '0D', '04', '2F', '46'] },
+};
+if (EPICA) { Object.keys(PRESETS).forEach(k => delete PRESETS[k]); Object.assign(PRESETS, EPICA_PRESETS); }
+var curPreset = (() => { try { const k = JSON.parse(localStorage.getItem(LS('cfg2')) || '{}').preset || ''; return PRESETS[k] ? k : ''; } catch (e) { return ''; } })();
 function applyPreset(id) {
   if (logging) { alert('Stop the log before changing preset.'); return; }
   const pr = PRESETS[id];
@@ -698,7 +799,8 @@ function renderPids() {
   $('pidList').innerHTML = '';
   PIDS.forEach(p => {
     const l = document.createElement('label'); l.className = 'row';
-    l.innerHTML = `<input type="checkbox" ${p.on ? 'checked' : ''}> ${p.name} <span class="small">${p.id === 'ATRV' ? '' : '01' + p.id}</span>`;
+    const no = SUPPORTED && p.id !== 'ATRV' && !SUPPORTED.has(p.id);
+    l.innerHTML = `<input type="checkbox" ${p.on ? 'checked' : ''}> ${p.name} <span class="small">${p.id === 'ATRV' ? '' : '01' + p.id}${no ? ' <span style="color:#e55">not supported by this car</span>' : ''}</span>`;
     l.querySelector('input').onchange = e => { p.on = e.target.checked; curPreset = ''; saveCfg(); renderVals(); renderPresets(); };
     $('pidList').appendChild(l);
   });
@@ -929,10 +1031,10 @@ function stopLogging() {
 }
 $('btnLog').onclick = () => { $('btnRecover').style.display = 'none'; logging ? stopLogging() : startLogging(); };
 
-function backup() { try { localStorage.setItem('ds7lastlog', JSON.stringify({ cols: logCols, rows, ecuIdent, prof: profile(), saved: Date.now() })); } catch (e) {} }
+function backup() { try { localStorage.setItem(LS('lastlog'), JSON.stringify({ cols: logCols, rows, ecuIdent, prof: profile(), saved: Date.now() })); } catch (e) {} }
 function checkRecover() {
   try {
-    const b = JSON.parse(localStorage.getItem('ds7lastlog') || 'null');
+    const b = JSON.parse(localStorage.getItem(LS('lastlog')) || 'null');
     if (!b || !b.rows || !b.rows.length) return;
     const btn = $('btnRecover'); btn.style.display = '';
     btn.textContent = 'Recover previous log (' + b.rows.length + ' rows, ' + new Date(b.saved || Date.now()).toLocaleString() + ')';
@@ -958,16 +1060,16 @@ $('btnCsv').onclick = () => {
   const raws = [...new Set(logCols.filter(c => c.raw).map(c => c.raw))];
   raws.forEach(r => cols.push({ key: r, name: 'raw ' + r.slice(1) }));
   cols.push({ key: 'marker', name: 'marker' });
-  let out = '# DS7 Logger; preset ' + (curPreset ? PRESETS[curPreset].name : 'custom') + '; profile ' + profile() + '; ECU ID ' + ecuIdent + '; engine off before start ' + (offTime || 'n/a') + '; ' + (dpfSummary() || 'DPF not logged') + '; audio started at t=' + (mic.startedAt ? ((mic.startedAt - t0) / 1000).toFixed(2) + ' s' : 'n/a') + '\n';
+  let out = (EPICA ? '# Epica Logger' : '# DS7 Logger') + '; preset ' + (curPreset && PRESETS[curPreset] ? PRESETS[curPreset].name : 'custom') + '; profile ' + (EPICA ? 'generic OBD' : profile()) + '; ECU ID ' + ecuIdent + '; engine off before start ' + (offTime || 'n/a') + '; ' + (dpfSummary() || 'DPF not logged') + '; audio started at t=' + (mic.startedAt ? ((mic.startedAt - t0) / 1000).toFixed(2) + ' s' : 'n/a') + '\n';
   out += cols.map(c => csvCell(c.name)).join(',') + '\n';
   rows.forEach(r => out += cols.map(c => csvCell(r[c.key])).join(',') + '\n');
-  download('ds7_log_' + stamp() + '.csv', new Blob([out], { type: 'text/csv' }));
+  download(FILE + '_log_' + stamp() + '.csv', new Blob([out], { type: 'text/csv' }));
   csvSaved = true;
 };
 $('btnAudio').onclick = () => {
   if (!mic.blob) return;
   const ext = (mic.blob.type.includes('mp4') ? 'm4a' : 'webm');
-  download('ds7_audio_' + stamp() + '.' + ext, mic.blob);
+  download(FILE + '_audio_' + stamp() + '.' + ext, mic.blob);
 };
 
 // ---------- scanner ----------
@@ -1149,7 +1251,33 @@ function dtcCode(b0, b1, b2) {
 // Status byte bits (ISO 14229): 01 failing now, 04 pending, 08 confirmed/stored, 20 failed since last clear,
 // 40 / 10 test not completed yet (normal, NOT a fault), 80 warning lamp requested.
 // Fault reading stays in the default session (no 10 03 / 10 C0), so no computer is pushed into a mode that lights the dash.
+// Epica: OBD-II mode 03 (stored), 07 (pending), 0A (permanent). 2-byte codes, e.g. P0301.
+function obdCodes(resp, mode) {
+  const codes = []; let answered = false;
+  const frames = isCan ? [toBytes(resp)].filter(Boolean) : lineBytes(resp);   // CAN: frames joined into one reply
+  for (const b of frames) {
+    if (b[0] !== mode) continue;
+    answered = true;
+    for (let i = isCan ? 2 : 1; i + 1 < b.length; i += 2) {        // CAN replies carry a count byte after the mode
+      if (b[i] || b[i + 1]) codes.push('PCBU'[b[i] >> 6] + ((b[i] >> 4) & 3) + (b[i] & 15).toString(16).toUpperCase() + hex2(b[i + 1]));
+    }
+  }
+  return answered ? codes : null;
+}
+async function readObdFaults(k) {
+  await setHeader(k);
+  const st = obdCodes(await send('03', 5000), 0x43);
+  if (st === null) return { err: 'no answer (computer absent, or it does not speak standard OBD)' };
+  const pe = obdCodes(await send('07', 4000), 0x47) || [];
+  const pm = obdCodes(await send('0A', 4000), 0x4A) || [];
+  const list = [], seen = new Set();
+  const add = (code, kind) => { if (seen.has(code + kind)) return; seen.add(code + kind);
+    list.push({ code, status: kind, now: false, stored: kind === 'stored', pending: kind === 'pending', lamp: false, perm: kind === 'permanent' }); };
+  st.forEach(c => add(c, 'stored')); pe.forEach(c => add(c, 'pending')); pm.forEach(c => add(c, 'permanent'));
+  return { list, notRun: 0 };
+}
 async function readFaults(k) {
+  if (EPICA) return readObdFaults(k);
   await setHeader(k);
   let b = toBytes(await send('1902FF', 4000));
   if (!b || b[0] !== 0x59) { const b2 = toBytes(await send('19020F', 4000)); if (b2 && b2[0] === 0x59) b = b2; }
@@ -1171,16 +1299,18 @@ function faultHtml(f) {
   const nr = f.notRun ? ` <span class="small">(${f.notRun} self-tests not run yet since the last clear, normal)</span>` : '';
   if (!f.list.length) return `<div class="small" style="color:#1b7a2e">No fault codes ✓ <span class="small">(${f.at})</span>${nr}</div>`;
   return `<table><tr><th>Code</th><th>State</th><th>Status byte</th></tr>` + f.list.map(d =>
-    `<tr><td><b>${d.code}</b></td><td>${d.now ? '<span style="color:#b00020">present now</span>' : (d.stored ? 'stored (past / intermittent)' : (d.pending ? 'pending (seen once)' : 'failed since last clear'))}${d.lamp ? ', <b>warning lamp on</b>' : ''}</td><td class="small">${d.status}</td></tr>`).join('') +
-    `</table><div class="small">${f.at}.${nr} Search the code with "DS7" or "PSA" to see what it means, or ask me.</div>`;
+    `<tr><td><b>${d.code}</b></td><td>${d.now ? '<span style="color:#b00020">present now</span>' : (d.perm ? 'permanent (clears itself once the fault is fixed)' : EPICA && d.stored ? 'stored (confirmed)' : d.stored ? 'stored (past / intermittent)' : (d.pending ? 'pending (seen once)' : 'failed since last clear'))}${d.lamp ? ', <b>warning lamp on</b>' : ''}</td><td class="small">${d.status}</td></tr>`).join('') +
+    `</table><div class="small">${f.at}.${nr} Search the code with ${EPICA ? '"Chevrolet Epica"' : '"DS7" or "PSA"'} to see what it means, or ask me.</div>`;
 }
 function renderMods() {
   const box = $('modCards'); if (!box) return;
   box.innerHTML = '';
   Object.entries(ECUS).forEach(([k, e]) => {
-    const n = PSA.filter(p => ecuOf(p) === k && defOf(p)).length;
+    if (EPICA && k !== 'ENG' && !isCan) return;          // K-line: one card covers every computer
+    const n = EPICA ? (k === 'ENG' ? PIDS.filter(p => p.id !== 'ATRV' && (!SUPPORTED || SUPPORTED.has(p.id))).length : 0) : PSA.filter(p => ecuOf(p) === k && defOf(p)).length;
     const c = document.createElement('div'); c.className = 'card';
-    c.innerHTML = `<h3>${e.name} <span class="small">${e.tx} → ${e.rx}</span></h3>${e.pins38 ? '<div class="small" style="color:#7a4100">Needs the OBD pin 3/8 switch cable (body diagnostic bus). Without it this computer won\'t answer.</div>' : ''}
+    const title = EPICA && !isCan ? 'All OBD computers' : e.name;
+    c.innerHTML = `<h3>${title} <span class="small">${EPICA && !isCan ? 'K-line' : e.tx + ' → ' + e.rx}</span></h3>${e.pins38 ? '<div class="small" style="color:#7a4100">Needs the OBD pin 3/8 switch cable (body diagnostic bus). Without it this computer won\'t answer.</div>' : ''}
       <div class="row"><button data-a="f">Read fault codes</button><button data-a="clr" style="color:#b00020">Clear fault codes</button>${n ? `<button data-a="v">Read all ${n} values now</button>` : ''}<button data-a="id">Read identity</button></div>
       <div id="mf_${k}">${faultHtml(FAULTS[k])}</div><div id="mv_${k}"></div>`;
     c.querySelectorAll('button').forEach(b => { b.disabled = !connected; b.onclick = () => modAction(k, b.dataset.a); });
@@ -1198,6 +1328,24 @@ async function modAction(k, a) {
     if (a === 'f') {
       FAULTS[k] = Object.assign(await readFaults(k), { at: new Date().toLocaleTimeString() });
       out.innerHTML = faultHtml(FAULTS[k]);
+    } else if (EPICA && a === 'id') {
+      await setHeader(k);
+      const r = [];
+      for (const [pid, nm] of [['02', 'VIN'], ['04', 'Calibration (software) ID'], ['0A', 'Computer name']]) {
+        const txt = obdText(await send('09' + pid, 4000), parseInt(pid, 16));
+        if (txt) r.push(`<tr><td>${nm}</td><td>${txt}</td></tr>`);
+      }
+      out.innerHTML = r.length ? '<table>' + r.join('') + '</table>' : '<div class="small">No answer (older cars often don\'t report these)</div>';
+    } else if (EPICA) {
+      await setHeader(k);
+      const rowsHtml = [];
+      for (const p of PIDS.filter(p => p.id !== 'ATRV' && (!SUPPORTED || SUPPORTED.has(p.id)))) {
+        const b = toBytes(await send('01' + p.id, 1500));
+        const v = (b && b[0] === 0x41 && b[1] === parseInt(p.id, 16)) ? Math.round(p.f(b.slice(2)) * 100) / 100 : '–';
+        rowsHtml.push(`<tr><td>${p.name}</td><td><b>${v}</b> ${p.unit}</td><td class="small">01${p.id}</td></tr>`);
+        out.innerHTML = '<table>' + rowsHtml.join('') + '</table>';
+      }
+      out.innerHTML += `<div class="small">Read at ${new Date().toLocaleTimeString()}.</div>`;
     } else if (a === 'id') {
       await setHeader(k); await ensureSession();
       const r = [];
@@ -1229,20 +1377,20 @@ async function clearFaults(k) {
   FAULTS[k] = before; out.innerHTML = faultHtml(before);
   if (before.err) { alert(e.name + ': ' + before.err + '. Nothing was cleared.'); return; }
   const list = before.list.map(d => d.code + (d.now ? ' (present now)' : '')).join('\n') || 'no real faults stored';
-  const warn = k === 'ENG' ? '\n\nEngine: clearing also resets all emission self-tests (readiness) and learned fault counters. Only do it if you need to.' : '';
+  const warn = EPICA ? '\n\nClearing also resets the emission self-tests (readiness). Fine for a repair, but the car needs a few drives before a technical inspection.' : k === 'ENG' ? '\n\nEngine: clearing also resets all emission self-tests (readiness) and learned fault counters. Only do it if you need to.' : '';
   if (!confirm(`Clear fault codes in ${e.name}?\n\nNow stored:\n${list}${warn}\n\nThe list is saved to Downloads first. Ignition on, engine off is best.`)) return;
   let csv = 'computer,request_id,code,state,status_byte,read_at\n';
   before.list.forEach(d => csv += `${csvCell(e.name)},${e.tx},${d.code},${d.now ? 'present now' : (d.stored ? 'stored' : 'pending')},${d.status},${before.at}\n`);
-  download('ds7_faults_before_clear_' + k + '_' + stamp() + '.csv', new Blob([csv], { type: 'text/csv' }));
+  download(FILE + '_faults_before_clear_' + k + '_' + stamp() + '.csv', new Blob([csv], { type: 'text/csv' }));
   scanning = true;
   try {
     await setHeader(k);
-    const r = toBytes(await send('14FFFFFF', 6000));
+    const r = toBytes(await send(EPICA ? '04' : '14FFFFFF', 6000));
     let msg;
-    if (r && r[0] === 0x54) msg = 'Cleared ✓';
+    if (r && r[0] === (EPICA ? 0x44 : 0x54)) msg = 'Cleared ✓';
     else if (r && r[0] === 0x7F) msg = 'The computer refused (code ' + hex2(r[2] || 0) + '). Nothing was cleared.';
     else msg = 'No clear confirmation from the computer.';
-    termLog(e.name + ' clear 14FFFFFF → ' + (r ? r.map(hex2).join(' ') : 'no answer'), true);
+    termLog(e.name + (EPICA ? ' clear 04 → ' : ' clear 14FFFFFF → ') + (r ? r.map(hex2).join(' ') : 'no answer'), true);
     await sleep(1500);
     FAULTS[k] = Object.assign(await readFaults(k), { at: new Date().toLocaleTimeString() });
     out.innerHTML = `<div class="small"><b>${msg}</b> Read again after clearing:</div>` + faultHtml(FAULTS[k]) +
@@ -1254,7 +1402,7 @@ $('btnAllFaults').onclick = async () => {
   scanning = true; $('btnAllFaults').disabled = true;
   ECU_FOUND.forEach(f => { if (!Object.values(ECUS).some(e => e.tx === f.tx)) ECUS['X' + f.tx] = { name: 'Computer ' + f.tx, tx: f.tx, rx: f.rx }; });
   renderMods();
-  const keys = Object.keys(ECUS); let i = 0, tot = 0;
+  const keys = Object.keys(ECUS).filter(k => !(EPICA && !isCan && k !== 'ENG')); let i = 0, tot = 0;
   for (const k of keys) {
     $('faultInfo').textContent = `Reading ${ECUS[k].name} (${++i} of ${keys.length})…`;
     FAULTS[k] = Object.assign(await readFaults(k), { at: new Date().toLocaleTimeString() });
@@ -1273,14 +1421,19 @@ $('btnFaultCsv').onclick = () => {
     else if (!f.list.length) out += `${csvCell(e.name)},${e.tx},,no faults (${f.notRun || 0} tests not run yet),,${f.at}\n`;
     else f.list.forEach(d => out += `${csvCell(e.name)},${e.tx},${d.code},${d.now ? 'present now' : (d.stored ? 'stored' : (d.pending ? 'pending' : 'failed since clear'))}${d.lamp ? ' + warning lamp' : ''},${d.status},${f.at}\n`);
   });
-  download('ds7_faults_' + stamp() + '.csv', new Blob([out], { type: 'text/csv' }));
+  download(FILE + '_faults_' + stamp() + '.csv', new Blob([out], { type: 'text/csv' }));
 };
 
 // ---------- battery test (engine computer battery sensor + adapter voltage) ----------
 let BAT = { };                                        // current test
-let BATHIST = JSON.parse(localStorage.getItem('ds7bathist') || '[]');
+let BATHIST = JSON.parse(localStorage.getItem(LS('bathist')) || '[]');
 const pv = k => PSA.find(p => p.k === k);
 async function readKeys(keys) {
+  if (EPICA) {
+    const v = await adapterV(); await setHeader('OBD');
+    const b = toBytes(await send('010C', 1500));
+    return { ebv: v ?? '', rpm: (b && b[0] === 0x41 && b[1] === 0x0C) ? (b[2] * 256 + b[3]) / 4 : '' };
+  }
   await setHeader('ENG');
   const o = {}, seen = {};
   for (const k of keys) {
@@ -1296,7 +1449,7 @@ function batShow() {
   const b = BAT, L = [];
   if (b.rest) {
     const v = b.rest.v, i = b.rest.i;
-    L.push(`<b>1 Rest:</b> ${v} V (adapter ${b.rest.va} V), state of charge ${b.rest.soc}%, current ${i} A, battery ${b.rest.t} °C, state ${showVal(pv('ebst'), b.rest.st)}. ` +
+    L.push((EPICA ? `<b>1 Rest:</b> ${v} V. ` : `<b>1 Rest:</b> ${v} V (adapter ${b.rest.va} V), state of charge ${b.rest.soc}%, current ${i} A, battery ${b.rest.t} °C, state ${showVal(pv('ebst'), b.rest.st)}. `) +
       (v >= 12.45 ? verdict(2, 'Good charge') : v >= 12.2 ? verdict(1, 'Partly charged') : verdict(0, 'Low charge')) +
       (i < -8 ? ' <span class="small">(heavy load right now, so the voltage reads a bit low)</span>' : ''));
   }
@@ -1308,12 +1461,12 @@ function batShow() {
   }
   if (b.chg) {
     const v = b.chg.v;
-    L.push(`<b>3 Charging:</b> ${v} V (target ${b.chg.tgt} V), current ${b.chg.i} A into the battery, state of charge ${b.chg.soc}%. ` +
+    L.push((EPICA ? `<b>3 Charging:</b> ${v} V at ${b.chg.rpm} rpm. ` : `<b>3 Charging:</b> ${v} V (target ${b.chg.tgt} V), current ${b.chg.i} A into the battery, state of charge ${b.chg.soc}%. `) +
       (v >= 13.6 && v <= 15 ? verdict(2, 'Alternator charging') : v > 15 ? verdict(0, 'Over-charging') : verdict(1, 'Low charging voltage (the smart alternator may be saving fuel; repeat after a minute)')) +
       (b.chg.i > 20 ? ' <span class="small">Large charge current = battery was quite empty.</span>' : ''));
   }
   $('batOut').innerHTML = batOverall() + L.map(x => `<div style="margin:6px 0">${x}</div>`).join('');
-  $('batHist').innerHTML = BATHIST.length ? 'Earlier tests: ' + BATHIST.slice(-6).map(h => `${h.date}: rest ${h.rest ?? '–'} V, crank ${h.crank ?? '–'} V, SoC ${h.soc ?? '–'}%`).join(' · ') : '';
+  $('batHist').innerHTML = BATHIST.length ? 'Earlier tests: ' + BATHIST.slice(-6).map(h => `${h.date}: rest ${h.rest ?? '–'} V, crank ${h.crank ?? '–'} V` + (EPICA ? '' : `, SoC ${h.soc ?? '–'}%`)).join(' · ') : '';
 }
 // One overall answer from the steps done so far
 function batOverall() {
@@ -1336,7 +1489,7 @@ function batSave() {
   const h = { date: d.getDate() + '.' + (d.getMonth() + 1) + '. ' + hex2b(d.getHours()) + ':' + hex2b(d.getMinutes()), rest: b.rest?.v, restAdapter: b.rest?.va, soc: b.rest?.soc, restCurrent: b.rest?.i, temp: b.rest?.t,
               crank: b.crank?.min, crankDur: b.crank?.dur, charge: b.chg?.v, chargeTarget: b.chg?.tgt, chargeCurrent: b.chg?.i, socRunning: b.chg?.soc };
   if (b.idx === undefined) { BATHIST.push(h); b.idx = BATHIST.length - 1; } else BATHIST[b.idx] = h;
-  localStorage.setItem('ds7bathist', JSON.stringify(BATHIST.slice(-60)));
+  localStorage.setItem(LS('bathist'), JSON.stringify(BATHIST.slice(-60)));
 }
 async function batStep(n) {
   if (modBusy()) { alert('Stop logging / scanning first.'); return; }
@@ -1362,7 +1515,7 @@ async function batStep(n) {
     } else {
       const o = await readKeys(['ebv', 'echg', 'batA', 'soc', 'rpm']);
       if (o.rpm < 300) { alert('The engine is not running.'); }
-      BAT.chg = { v: o.ebv, tgt: o.echg, i: o.batA, soc: o.soc };
+      BAT.chg = { v: o.ebv, tgt: o.echg, i: o.batA, soc: o.soc, rpm: o.rpm };
     }
     batSave(); batShow();
   } catch (e) { $('batOut').innerHTML += '<div class="small">Error: ' + e.message + '</div>'; }
@@ -1373,7 +1526,7 @@ $('btnBat2').onclick = () => batStep(2);
 $('btnBat3').onclick = () => batStep(3);
 $('btnBatCsv').onclick = () => {
   const keys = ['date', 'rest', 'restAdapter', 'soc', 'restCurrent', 'temp', 'crank', 'crankDur', 'charge', 'chargeTarget', 'chargeCurrent', 'socRunning'];
-  download('ds7_battery_tests_' + stamp() + '.csv', new Blob([keys.join(',') + '\n' + BATHIST.map(h => keys.map(k => csvCell(h[k])).join(',')).join('\n') + '\n'], { type: 'text/csv' }));
+  download(FILE + '_battery_tests_' + stamp() + '.csv', new Blob([keys.join(',') + '\n' + BATHIST.map(h => keys.map(k => csvCell(h[k])).join(',')).join('\n') + '\n'], { type: 'text/csv' }));
 };
 
 // ---------- terminal ----------
@@ -1390,6 +1543,22 @@ $('cmd').addEventListener('keydown', e => { if (e.key === 'Enter') $('btnSend').
 $('btnTermClear').onclick = () => $("termOut").textContent = '';
 
 // ---------- start ----------
+$('car').value = CAR;
+$('car').onchange = () => {
+  if (logging) { alert('Stop the log before switching car.'); $('car').value = CAR; return; }
+  if (connected && !confirm('Switching car disconnects the adapter. Continue?')) { $('car').value = CAR; return; }
+  localStorage.setItem('loggerCar', $('car').value);
+  location.href = location.pathname + '?car=' + $('car').value;
+};
+if (EPICA) {
+  document.title = 'Epica Logger'; $('appTitle').textContent = 'Epica Logger';
+  $('tabScan').style.display = 'none'; $('tickRow').style.display = 'none';
+  document.querySelectorAll('.ds7only').forEach(el => el.style.display = 'none');
+  $('pidTitle').textContent = 'Standard OBD values (Chevy Epica engine computer)';
+  $('obdInfo').textContent = 'Connect to see which values this car supports.';
+  $('batNote').textContent = 'Three steps, about 3 minutes, using the voltage at the OBD socket (the Epica has no battery sensor the app can read). Best after the car has stood for a few hours.';
+  $('faultNote').textContent = 'Reads stored, pending and permanent check-engine codes (standard OBD). Ignition on. The gearbox card answers only if the car uses CAN.';
+}
 renderScanEcu(); renderMods(); renderQueue(); renderPresets(); renderPids(); renderPsa(); renderDids(); renderFound(); renderVals(); checkRecover();
 if (!navigator.bluetooth) setStatus('No Web Bluetooth here — use Chrome on Android/Windows');
 </script>
